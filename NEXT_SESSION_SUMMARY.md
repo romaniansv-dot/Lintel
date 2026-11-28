@@ -1,6 +1,21 @@
 # NEXT_SESSION_SUMMARY.md — Lintel (Windows 11 ARM64 on iPhone/iPad)
 
-_Updated 2026-11-28. Written for a fresh AI session with no prior history._
+_Updated 2026-11-28 (confirmed-working update). Written for a fresh AI session with no prior history._
+
+## CONFIRMED since the rest of this file was written
+
+A full `henge.log` (build after 92e8341 + 7554bf5) was analyzed. **The DT interrupt-map fix (8425ab3) works.** PCI resource allocation now succeeds:
+
+```
+ProcessPciHost: Config[0x3F000000+0x1000000) Bus[0x0..0xF] Io[0x0+0x0)@0x0 Mem32[0x10000000+0x2EFF0000)@0x0 Mem64[...]
+Map MMIO Memory: 0x3F000000 - 0x01000000 : 0x00004001
+Map MMIO Memory: 0x10000000 - 0x2EFF0000 : 0x00004001
+PciHostBridgeUtilityInitRootBridge: populated root bus 0, with room for 15 subordinate bus(es)
+```
+
+Boot then continued correctly through `PciHostBridgeDxe`, `QemuRamfbDxe` (ramfb mode set: "Ramfb: SetMode 1 (800x600)" succeeded), `RamDiskDxe`, `CapsuleRuntimeDxe`, `SecureBootConfigDxe`, `MonotonicCounterRuntimeDxe`, `RealTimeClock` ("Found PL031 RTC"), `ArmTimerDxe` ("Found Timer interrupts 29, 30, 27, 26"), and finally **`BdsDxe` (Boot Device Selection) started loading** -- the log ends there. That is NOT a hang: the guest heartbeat thread itself was capped at 120 ticks * 4s = 8 minutes (fixed in 7554bf5, now 450 ticks * 8s = 1 hour), and the log simply stopped being written at that point. The firmware was very likely still running happily.
+
+**So the old "Does not work: PCI resource allocation, BARs end up at 0" section below is STALE/FIXED.** Don't re-diagnose it. The open question now is what BdsDxe does next: does it call ConnectController on the PCIe bus, find the virtio-blk device (now routed correctly thanks to 92e8341's swizzle fix, which should make its INTx line consistent across the device model/ACPI/DT), recognize a filesystem/boot entry on the attached ISO, and actually attempt to boot it. That is the next thing to look for in a fresh, longer log (the 1-hour heartbeat should now capture it). Grep the next log for: `BdsDxe`, `ConnectController`, `PciBus`, `BlockIo`, `SimpleFileSystem`, `Boot0`, `BootOrder`, virtio/SCSI-related text, and whether `ramfb ... nonzero-bytes` ever stops being 0 (that's the actual on-screen picture appearing).
 
 ## Project
 
