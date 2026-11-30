@@ -1,23 +1,32 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Offline ARM64 provisioning. Does not boot Windows or activate it.
-param([Parameter(Mandatory=$true)][string]$IsoUrl,
+param([Parameter(ParameterSetName='Download',Mandatory=$true)][string]$IsoUrl,
+      [Parameter(ParameterSetName='Local',Mandatory=$true)][string]$IsoPath,
       [Parameter(Mandatory=$true)][string]$IsoSHA256)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$uri = [Uri]$IsoUrl
-if ($uri.Scheme -ne 'https' -or $uri.UserInfo -or -not ($uri.Host.EndsWith('.microsoft.com') -or $uri.Host.EndsWith('.windowsupdate.com'))) { throw 'Only HTTPS Microsoft ISO URLs without credentials are accepted.' }
-if ($IsoSHA256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Expected a Microsoft ISO SHA-256.' }
+if ($PSCmdlet.ParameterSetName -ne 'Local') {
+    $uri = [Uri]$IsoUrl
+    if ($uri.Scheme -ne 'https' -or $uri.UserInfo -or -not ($uri.Host.EndsWith('.microsoft.com') -or $uri.Host.EndsWith('.windowsupdate.com'))) { throw 'Only HTTPS Microsoft ISO URLs without credentials are accepted.' }
+}
+if ($IsoSHA256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Expected an ISO SHA-256.' }
 $root = Join-Path $env:RUNNER_TEMP ('lintel-disk-' + [Guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $root | Out-Null
 $volume = Get-Volume -DriveLetter ([IO.Path]::GetPathRoot($root).Substring(0,1))
 if ($volume.SizeRemaining -lt 40GB) { throw 'At least 40 GB of free runner storage is required. Use a larger private Windows runner; a standard hosted runner may be too small.' }
-$iso = Join-Path $root 'windows.iso'
+$ownsISO = $PSCmdlet.ParameterSetName -ne 'Local'
+$iso = if ($ownsISO) { Join-Path $root 'windows.iso' } else { (Resolve-Path -LiteralPath $IsoPath).Path }
+if (-not $ownsISO) {
+    $item = Get-Item -LiteralPath $iso
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -lt 64MB -or $item.Length -gt 16GB) { throw 'Invalid local ISO file.' }
+}
 $vhd = Join-Path $root 'windows.vhdx'
 $output = Join-Path $env:GITHUB_WORKSPACE 'windows/build/cloud-disk'
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $isoMounted = $false
 $diskCreated = $false
 try {
+    if ($ownsISO) {
     Write-Host 'Downloading Microsoft ISO (URL is not logged)…'
     Add-Type -AssemblyName System.Net.Http
     $handler = [Net.Http.HttpClientHandler]::new()
@@ -43,6 +52,7 @@ try {
     } finally {
         if ($file) { $file.Dispose() }; if ($stream) { $stream.Dispose() }
         if ($response) { $response.Dispose() }; $client.Dispose(); $handler.Dispose()
+    }
     }
     if ((Get-FileHash $iso -Algorithm SHA256).Hash -ne $IsoSHA256.ToUpperInvariant()) { throw 'ISO checksum mismatch.' }
     Mount-DiskImage -ImagePath $iso -StorageType ISO -Access ReadOnly | Out-Null
@@ -95,7 +105,7 @@ exit
     if ([BitConverter]::ToUInt16($boot, $peOffset + 4) -ne 0xaa64) { throw 'Prepared EFI loader is not ARM64.' }
     Dismount-DiskImage -ImagePath $iso
     $isoMounted = $false
-    Remove-Item $iso
+    if ($ownsISO) { Remove-Item -LiteralPath $iso }
     $disk = Get-DiskImage -ImagePath $vhd | Get-Disk
     if (-not $disk -or $disk.IsBoot -or $disk.IsSystem -or $disk.Size -ne 64GB) { throw 'Refusing to operate on an unexpected virtual disk.' }
     Set-Disk -Number $disk.Number -IsOffline $true

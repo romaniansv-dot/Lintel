@@ -8,6 +8,7 @@ struct GuidedMachineSetup: View {
     @ObservedObject private var downloads = RuntimeDownloads.shared
     @State private var entries = MachineFiles.inventory()
     @State private var picker = false
+    @State private var selectedISO: ISOSelection?
     @State private var importing = false
     @State private var progress = 0.0
     @State private var message = ""
@@ -31,7 +32,7 @@ struct GuidedMachineSetup: View {
                         VStack(alignment: .leading, spacing: 12) {
                             Label("Only the Windows disk is missing", systemImage: "internaldrive").font(.headline)
                             Text("You do not need both .img and .hvsparse. They are two ways to transfer the same Windows disk. Your firmware and JIT are separate requirements.")
-                            Button("I have a disk — import it", systemImage: "folder") { picker = true }
+                            Button("Import Windows ISO or prepared disk", systemImage: "folder") { picker = true }
                                 .buttonStyle(.borderedProminent).frame(minHeight: 44).disabled(locked)
                             NavigationLink("Get or prepare a Windows disk") { DiskPreparationOptions(vm: vm) }
                                 .frame(minHeight: 44).disabled(locked)
@@ -76,10 +77,13 @@ struct GuidedMachineSetup: View {
             .interactiveDismissDisabled(importing)
             .onAppear { refresh() }
             .onChange(of: downloads.isBusy) { _, _ in refresh() }
+            .sheet(item: $selectedISO, onDismiss: refresh) { item in ISOImportView(vm: vm, source: item.url) }
             .fileImporter(isPresented: $picker, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
                 switch result {
                 case .failure(let error): message = error.localizedDescription
                 case .success(let urls):
+                    if urls.count == 1, let file = urls.first, file.pathExtension.lowercased() == "iso" { selectedISO = ISOSelection(url: file); return }
+                    if urls.contains(where: { $0.pathExtension.lowercased() == "iso" }) { message = "Import one ISO at a time, separately from prepared machine files."; return }
                     importing = true; vm.isImportingMachine = true; progress = 0; message = ""
                     importTask = Task {
                         defer { importing = false; vm.isImportingMachine = false; refresh() }
@@ -121,6 +125,7 @@ struct DiskPreparationOptions: View {
                 NavigationLink("Download a prepared disk by URL") { DownloadsCenter(vm: vm) }
             }
             Section("I only have Windows installation media") {
+                NavigationLink("Import an ISO and convert automatically") { ISOImportView(vm: vm, source: nil) }
                 NavigationLink { CloudWindowsPreparation() } label: { Label("Prepare from an ISO in private GitHub", systemImage: "cloud") }
                 Text("Experimental offline preparation without a Mac. Requires a Microsoft ARM64 ISO URL + SHA-256, a private repository, a repository-scoped GitHub token entered only in the app, and sufficient runner storage/Actions allowance. Not yet tested end-to-end with real media.").font(.footnote).foregroundStyle(.secondary)
                 Link("Get Windows 11 ARM64 from Microsoft", destination: URL(string: "https://www.microsoft.com/software-download/windows11arm64")!)

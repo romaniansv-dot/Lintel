@@ -34,7 +34,7 @@ final class ISOConverter: ObservableObject {
     private func json(_ path: String, repo: String, token: String, method: String = "GET", body: [String: Any]? = nil) async throws -> Any {
         let (data, response) = try await session.data(for: request(path, repo: repo, token: token, method: method, body: body))
         try checked(response); guard data.count <= 1024 * 1024 else { throw SetupFailure("Oversized GitHub metadata.") }
-        return data.isEmpty ? [:] : try JSONSerialization.jsonObject(with: data)
+        if data.isEmpty { return [:] }; return try JSONSerialization.jsonObject(with: data)
     }
     private func assets(_ release: Int, repo: String, token: String) async throws -> [[String: Any]] {
         var all: [[String: Any]] = []
