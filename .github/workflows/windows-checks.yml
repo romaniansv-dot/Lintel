@@ -19,7 +19,7 @@ jobs:
       - run: python3 -m pip install PyYAML
       - run: make test
   swift-parse:
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
