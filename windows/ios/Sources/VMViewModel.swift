@@ -92,6 +92,12 @@ final class VMViewModel: ObservableObject {
     @Published var machineReady = false
     @Published var pendingGuestURL: IdentifiableURL? = nil
     @Published var configurationError: String? = nil
+    @Published var txmStatus = "Unknown"
+    @Published var hasJITEntitlement = false
+    @Published var stikDebugInstalled = false
+    @Published var isWaitingForJIT = false
+    @Published var jitError: String?
+    private var jitPollTask: Task<Void, Never>?
     private var oauthPollTimer: Timer? = nil
 
     init() {
@@ -216,7 +222,14 @@ final class VMViewModel: ObservableObject {
 
     func syncFromBridge() {
         let b = WinIOSBridge.shared
+        if #available(iOS 26.0, *) {
+            let capability = lintel_txm_status()
+            txmStatus = capability == 1 ? "Present" : capability == 0 ? "Absent" : "Unknown"
+        } else { txmStatus = "Absent" }
+        hasJITEntitlement = lintel_has_debug_entitlement() != 0
+        stikDebugInstalled = UIApplication.shared.canOpenURL(URL(string: "stikdebug://enable-jit")!)
         isJITLive = b.isJITLive
+        if isJITLive { jitError = nil; isWaitingForJIT = false }
         isDebuggerAttached = b.isDebuggerAttached
         isVMRunning = b.isVMRunning
         isUnpacking = b.isUnpacking
@@ -244,6 +257,18 @@ final class VMViewModel: ObservableObject {
     func startOrRetry() {
         let bridge = WinIOSBridge.shared
         configurationError = nil
+        guard !RuntimeDownloads.shared.isBusy else {
+            configurationError = "Wait for downloads and verification to finish first."
+            return
+        }
+        guard bridge.isJITLive else {
+            configurationError = "Enable JIT and wait for its executable-code self-test before starting Windows."
+            return
+        }
+        guard bridge.hasProvisionedMachine() else {
+            configurationError = "Download firmware and import or download a prepared Windows disk first."
+            return
+        }
         let defaults = UserDefaults.standard
         let cpus = defaults.integer(forKey: "lintel.cpus")
         let ram = defaults.integer(forKey: "lintel.ramMB")
@@ -257,22 +282,84 @@ final class VMViewModel: ObservableObject {
         syncFromBridge()
     }
 
+    func stopWaitingForJIT() {
+        jitPollTask?.cancel()
+        jitPollTask = nil
+        isWaitingForJIT = false
+    }
+
+    func enableSelectedJIT() {
+        syncFromBridge()
+        guard !isJITLive, !isWaitingForJIT else { return }
+        guard hasJITEntitlement else {
+            jitError = "This installed app lacks get-task-allow. Re-sign and reinstall using a compatible development signing method."
+            return
+        }
+        jitError = nil
+        if UserDefaults.standard.string(forKey: "lintel.jitMethod") == "debugger" {
+            beginWaitingForJIT()
+        } else { requestStikDebugJIT() }
+    }
+
+    private func beginWaitingForJIT() {
+        stopWaitingForJIT()
+        isWaitingForJIT = true
+        jitPollTask = Task { [weak self] in
+            // Active-time limit: opening the helper normally backgrounds this app.
+            var activeTicks = 0
+            while !Task.isCancelled && activeTicks < 120 {
+                do { try await Task.sleep(nanoseconds: 500_000_000) }
+                catch { return }
+                guard let self else { return }
+                guard UIApplication.shared.applicationState == .active else { continue }
+                activeTicks += 1
+                self.onAppBecameActive()
+                if self.isJITLive { self.isWaitingForJIT = false; return }
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.isWaitingForJIT = false
+            self.jitError = "JIT did not become ready. Check Developer Mode, signing, StikDebug pairing/VPN, and the matching Lintel script; then try again."
+        }
+    }
+
     func requestStikDebugJIT() {
-        guard let bundleID = Bundle.main.bundleIdentifier else { return }
-        var urlStr = "stikjit://enable-jit?bundle-id=\(bundleID)&pid=\(getpid())"
-        if let scriptPath = Bundle.main.path(forResource: "henge-jit", ofType: "js"),
-           let script = try? String(contentsOfFile: scriptPath, encoding: .utf8),
-           let data = script.data(using: .utf8) {
-            let b64 = data.base64EncodedString()
-                .replacingOccurrences(of: "+", with: "-")
-                .replacingOccurrences(of: "/", with: "_")
-                .trimmingCharacters(in: CharacterSet(charactersIn: "="))
-            if let encoded = b64.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-                urlStr += "&script-data=\(encoded)"
+        syncFromBridge()
+        guard hasJITEntitlement else {
+            jitError = "Missing get-task-allow. Reinstall with compatible signing."
+            return
+        }
+        guard stikDebugInstalled else {
+            jitError = "StikDebug is not installed or could not be opened. Use Downloads & setup → JIT acceleration for the official download and pairing guide."
+            return
+        }
+        guard let bundleID = Bundle.main.bundleIdentifier else {
+            jitError = "Could not determine this installation’s bundle ID."
+            return
+        }
+        var request = URLComponents()
+        request.scheme = "stikdebug"
+        request.host = "enable-jit"
+        request.queryItems = [URLQueryItem(name: "bundle-id", value: bundleID), URLQueryItem(name: "pid", value: String(getpid()))]
+        guard txmStatus != "Unknown" else {
+            jitError = "Could not determine TXM support. Use the external-debugger method with the documented matching script; do not guess the script type."
+            return
+        }
+        if txmStatus == "Present" {
+            guard let script = Bundle.main.url(forResource: "henge-jit", withExtension: "js"), let data = try? Data(contentsOf: script) else {
+                jitError = "The matching Lintel JIT script is missing. Reinstall a complete build."
+                return
+            }
+            request.queryItems?.append(URLQueryItem(name: "script-data", value: data.base64EncodedString()))
+        }
+        guard let url = request.url else { jitError = "Could not construct the StikDebug request."; return }
+        beginWaitingForJIT()
+        UIApplication.shared.open(url, options: [:]) { [weak self] accepted in
+            Task { @MainActor in
+                guard let self, !accepted else { return }
+                self.stopWaitingForJIT()
+                self.jitError = "iOS refused to open StikDebug. Install a compatible version and try again."
             }
         }
-        if let url = URL(string: urlStr) {
-            UIApplication.shared.open(url, options: [:], completionHandler: nil)
-        }
+        // Accepted URL is deliberately NOT treated as successful JIT acquisition.
     }
 }

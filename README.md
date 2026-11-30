@@ -86,3 +86,10 @@ The retained legacy code is deliberately not intermingled with WindowsiOS's inco
 ## License and credits
 
 GPL-2.0-or-later. See [LICENSE](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md), and [the migration record](docs/MIGRATION.md). Upstream copyright notices are preserved. Microsoft Windows is separately licensed; no Microsoft or Apple affiliation is implied.
+
+
+## Downloads and JIT setup
+
+Home now includes **Downloads & JIT setup**: confirm downloads of missing, pinned/checksum-verified QEMU ARM64 firmware, get Microsoft's Windows ARM64 installer and provisioning instructions, or download your own prepared `.img`/`.hvsparse` disk by HTTPS URL plus SHA-256. Windows installation media is not a ready-to-run disk. App libraries are linked into the IPA; iOS users do not install build dependencies.
+
+**JIT acceleration** checks installed signing entitlements, offers the documented StikDebug handoff or external-debugger method, verifies native generated-code execution, and gates Start until JIT is actually live. It does not bypass iOS permissions or guarantee guest performance. See [Downloads and JIT](docs/DOWNLOADS-AND-JIT.md) for requirements and validation boundaries.

@@ -309,7 +309,6 @@ bool winios_jit_acquire(size_t bytes, bool detach_after) {
 
     g_mapping = m;
     prealloc_ledger_exempt_ram();
-    atomic_store(&g_jit_live, true);
 
     if (detach_after) {
         WINIOS_LOG("detaching debugger; %zu MiB RX=%p RW=%p, GuestRAM=%llu MiB stays live",
@@ -320,6 +319,7 @@ bool winios_jit_acquire(size_t bytes, bool detach_after) {
         g_expecting_jit_trap = false;
     }
 
+    atomic_store(&g_jit_live, true);
     set_status("Live (%zu MiB TXM JIT, %llu MiB RAM)", bytes >> 20,
                (unsigned long long)(g_guest_ram_bytes >> 20));
     return true;

@@ -44,7 +44,7 @@ actor MachineImporter {
     }
     private var importing = false
 
-    func importFiles(_ urls: [URL]) throws -> Int {
+    func importFiles(_ urls: [URL], moveFiles: Bool = false) throws -> Int {
         guard !importing else { throw ImportError.busy }
         importing = true
         defer { importing = false }
@@ -69,6 +69,14 @@ actor MachineImporter {
                 guard size >= 1_048_576 && size <= 67_108_864 else { throw ImportError.invalid(name) }
             } else if name.hasSuffix(".img") {
                 guard size >= 67_108_864 && size <= 549_755_813_888 else { throw ImportError.invalid(name) }
+                let handle = try FileHandle(forReadingFrom: source)
+                defer { try? handle.close() }
+                let prefix = try handle.read(upToCount: 8) ?? Data()
+                guard !prefix.starts(with: [0x50, 0x4b, 0x03, 0x04]),
+                      !prefix.starts(with: [0x51, 0x46, 0x49, 0xfb]),
+                      prefix != Data("vhdxfile".utf8) else { throw ImportError.unsupported(name) }
+                try handle.seek(toOffset: 32769)
+                if try handle.read(upToCount: 5) == Data("CD001".utf8) { throw ImportError.unsupported(name) }
             } else {
                 let h = try FileHandle(forReadingFrom: source)
                 defer { try? h.close() }
@@ -79,7 +87,8 @@ actor MachineImporter {
             }
             let stage = MachineFiles.directory.appendingPathComponent(".import-\(UUID().uuidString)")
             defer { try? fm.removeItem(at: stage) }
-            try fm.copyItem(at: source, to: stage)
+            if moveFiles { try fm.moveItem(at: source, to: stage) }
+            else { try fm.copyItem(at: source, to: stage) }
             // moveItem fails if the destination appeared during the copy.
             try fm.moveItem(at: stage, to: MachineFiles.directory.appendingPathComponent(name))
             copied += 1

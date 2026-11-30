@@ -6,6 +6,7 @@ on:
     paths: ['windows/**', '.github/workflows/build-henge.yml']
 permissions:
   contents: read
+  actions: read
   pull-requests: write
 concurrency:
   group: lintel-native-${{ github.ref }}
@@ -30,6 +31,7 @@ jobs:
           for tool in xcodegen meson ninja pkg-config autoconf automake libtool; do
             brew list "$tool" >/dev/null 2>&1 || brew install "$tool"
           done
+          python3 windows/scripts/prepare_download_catalog.py
           bash windows/scripts/build_ios_deps.sh
           make ios-lib
           xcodegen generate --spec windows/ios/project.yml
@@ -74,4 +76,6 @@ jobs:
             const tail = clean.split('\n').slice(-100).join('\n').slice(-18000);
             const body = `### Lintel native Xcode build: ${process.env.NATIVE_OUTCOME}\nCommit: ${context.sha}\nRun and artifacts: ${runURL}\n\n\`\`\`text\n${tail}\n\`\`\`\n\nUnsigned compilation is not device/JIT/Windows boot verification.`;
             const prs = await github.rest.pulls.list({...context.repo, state: 'open', head: `${context.repo.owner}:remake/windows-first`});
-            for (const pr of prs.data) await github.rest.issues.createComment({...context.repo, issue_number: pr.number, body});
+            const artifacts = await github.rest.actions.listWorkflowRunArtifacts({...context.repo, run_id: context.runId, per_page: 20});
+            const links = artifacts.data.artifacts.map(a => `- [${a.name}](${runURL}/artifacts/${a.id})`).join('\n');
+            for (const pr of prs.data) await github.rest.issues.createComment({...context.repo, issue_number: pr.number, body: body + '\n\n' + links});

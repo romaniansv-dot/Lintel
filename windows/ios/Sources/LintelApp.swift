@@ -24,6 +24,7 @@ struct LintelHome: View {
     @ObservedObject var vm: VMViewModel
     @State private var setup = false
     @State private var settings = false
+    @State private var downloadCenter = false
     @State private var session = false
 
     var body: some View {
@@ -39,6 +40,10 @@ struct LintelHome: View {
                     }
                     .padding(.top, 12)
                     machineCard
+                    Button { downloadCenter = true } label: {
+                        Label("Downloads & JIT setup", systemImage: "arrow.down.circle.fill")
+                            .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+                    }.buttonStyle(.bordered)
                     VStack(alignment: .leading, spacing: 16) {
                         Label("Before you start", systemImage: "checklist").font(.headline)
                         readinessRow("Machine files", detail: vm.machineReady ? "Firmware, NVRAM, and disk found" : "Import your prepared Windows ARM64 machine", ready: vm.machineReady)
@@ -49,7 +54,7 @@ struct LintelHome: View {
                     .padding(20).background(.background, in: RoundedRectangle(cornerRadius: 16))
                     HStack(spacing: 12) {
                         Image(systemName: "hand.raised").foregroundStyle(.secondary)
-                        Text("Your files stay on this device. Safari handoff and microphone sharing are off by default.")
+                        Text("Machine files stay on this device unless you share them. Downloads contact their source servers; Safari handoff and microphone sharing are off by default.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Text("Built on WindowsiOS, Henge, and Husk. GPL-2.0-or-later.")
@@ -68,6 +73,7 @@ struct LintelHome: View {
             }
             .sheet(isPresented: $setup, onDismiss: vm.syncFromBridge) { MachineSetup(vm: vm) }
             .sheet(isPresented: $settings) { LintelSettings(vm: vm) }
+            .sheet(isPresented: $downloadCenter, onDismiss: vm.syncFromBridge) { SetupCenterSheet(vm: vm) }
             .fullScreenCover(isPresented: $session) { LintelSession(vm: vm) }
         }
     }
@@ -132,6 +138,7 @@ struct MachineSetup: View {
     @State private var message: String?
     @State private var entries = MachineFiles.inventory()
     private let fileImporter = MachineImporter()
+    @ObservedObject private var downloads = RuntimeDownloads.shared
 
     var body: some View {
         NavigationStack {
@@ -158,20 +165,25 @@ struct MachineSetup: View {
                     Button { importer = true } label: {
                         Label("Import machine files", systemImage: "square.and.arrow.down")
                             .frame(minHeight: 44)
-                    }.disabled(busy || vm.isVMRunning || vm.isUnpacking)
+                    }.disabled(busy || downloads.isBusy || vm.isVMRunning || vm.isUnpacking)
                     if busy { ProgressView("Copying files. Keep Lintel open…") }
                     if let message { Text(message).font(.footnote).textSelection(.enabled) }
                     Text("Imports copy files and can take several minutes. Existing files are never replaced. A failed multi-file import may leave earlier files imported; the list refreshes so you can select only the missing files.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                Section("Downloads & JIT") {
+                    NavigationLink { DownloadsCenter(vm: vm) } label: { Label("Download firmware or your prepared disk", systemImage: "arrow.down.circle") }
+                    NavigationLink { JITSetup(vm: vm) } label: { Label("JIT acceleration", systemImage: "bolt.fill") }
+                }
                 Section("Firmware and licensing") {
-                    Text("code.fd: EDK2 ARM64 firmware. vars.fd: its writable NVRAM store. Obtain Windows from Microsoft and use a valid license. No firmware or operating-system downloads happen automatically.")
+                    Text("code.fd: EDK2 ARM64 firmware. vars.fd: its writable NVRAM store. Obtain Windows from Microsoft and use a valid license. Firmware downloads are available in Downloads & setup and run only after confirmation. Windows is obtained separately from Microsoft.")
                     Link("Build and provisioning guide", destination: URL(string: "https://github.com/romaniansv-dot/Lintel/blob/remake/windows-first/docs/WINDOWS.md")!)
                 }
             }
             .navigationTitle("Set up Windows")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(busy) } }
             .interactiveDismissDisabled(busy)
+            .onChange(of: downloads.isBusy) { _, _ in entries = MachineFiles.inventory(); vm.syncFromBridge() }
             .fileImporter(isPresented: $importer, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
                 switch result {
                 case .failure(let error): message = error.localizedDescription
@@ -224,6 +236,10 @@ struct LintelSettings: View {
                     }))
                     Text("Safari requests require confirmation. Enabling handoff also permits guest-requested loopback port forwarding for OAuth. The shared folder is Documents/Shared; put only files you intend Windows to access there.")
                         .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("Setup & acceleration") {
+                    NavigationLink { DownloadsCenter(vm: vm) } label: { Label("Downloads & setup", systemImage: "arrow.down.circle") }
+                    NavigationLink { JITSetup(vm: vm) } label: { Label("JIT acceleration", systemImage: "bolt.fill") }
                 }
                 Section("Diagnostics") {
                     Text(vm.jitStatusText).font(.footnote).textSelection(.enabled)
@@ -290,11 +306,13 @@ struct LintelSession: View {
                                     ProgressView(value: vm.unpackProgress)
                                 } else {
                                     Button("Start Windows", systemImage: "play.fill") { vm.startOrRetry() }
-                                        .buttonStyle(.borderedProminent).controlSize(.large).disabled(!vm.machineReady)
+                                        .buttonStyle(.borderedProminent).controlSize(.large).disabled(!vm.machineReady || !vm.isJITLive || RuntimeDownloads.shared.isBusy)
                                     if !vm.isJITLive {
-                                        Button("Enable JIT with StikDebug") { vm.requestStikDebugJIT() }.frame(minHeight: 44)
+                                        Button(vm.isWaitingForJIT ? "Waiting for JIT…" : "Enable JIT") { vm.enableSelectedJIT() }.disabled(vm.isWaitingForJIT).frame(minHeight: 44)
                                     }
                                 }
+                                Text(vm.jitStatusText).font(.footnote).textSelection(.enabled)
+                                if let error = vm.jitError { Text(error).font(.footnote).foregroundStyle(.orange) }
                                 Text("One VM session per app launch. After shutdown or a failed VM creation, close and reopen Lintel.")
                                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                             }.padding(24).frame(maxWidth: 500).frame(maxWidth: .infinity)

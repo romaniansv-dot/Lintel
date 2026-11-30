@@ -1,0 +1,14 @@
+[
+  {
+    "filename": "code.fd",
+    "url": "https://raw.githubusercontent.com/qemu/qemu/55162f76c8d6698c22d9e805f29b1faf15d9724a/pc-bios/edk2-aarch64-code.fd.bz2",
+    "gitBlob": "2ce728c9ed6117214a1faebb9908fcc463110d4b",
+    "compressedBytes": 1565763
+  },
+  {
+    "filename": "vars.fd",
+    "url": "https://raw.githubusercontent.com/qemu/qemu/55162f76c8d6698c22d9e805f29b1faf15d9724a/pc-bios/edk2-arm-vars.fd.bz2",
+    "gitBlob": "2a5a9af31a6c8f33f38598aebe014f37253d6fcc",
+    "compressedBytes": 263
+  }
+]

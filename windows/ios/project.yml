@@ -22,13 +22,14 @@ targets:
         excludes:
           - "Info.plist"
           - "Resources/**"
-      - path: Sources/Resources/henge-jit.js
+      - path: Sources/Resources
         buildPhase: resources
     info:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: Lintel
         LSRequiresIPhoneOS: true
+        LSApplicationQueriesSchemes: [stikdebug]
         UILaunchScreen: {}
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
@@ -77,7 +78,9 @@ targets:
           - -lffi
           - -lresolv
           - -liconv
+          - -lbz2
     dependencies:
+      - sdk: Security.framework
       - sdk: AVFoundation.framework
       - sdk: SafariServices.framework
       - sdk: Metal.framework

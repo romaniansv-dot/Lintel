@@ -9,3 +9,8 @@ The original Lintel/Henge tree is retained but is not linked into the active Win
 The active Windows app additionally links libslirp, GLib, libintl, PCRE2, and libffi when built. Their applicable licenses, source offers, and redistribution notices must accompany distributed binaries as required. This source migration does not assert completion of a binary redistribution compliance review. No dependency binaries, Microsoft Windows, firmware, drivers, or Apple operating-system components are bundled.
 
 Windows is a Microsoft trademark. Lintel is not affiliated with Microsoft or Apple.
+
+
+## Optional downloaded firmware
+
+The in-app firmware catalog points to QEMU v9.2.0 commit 55162f76c8d6698c22d9e805f29b1faf15d9724a (EDK2 stable202302). Firmware is downloaded on user confirmation, not bundled. Full EDK2/OpenSSL/other notices are preserved verbatim in windows/ios/Sources/Resources/EDK2-LICENSES.txt and shown in the app. No StikJIT binary, StikDebug implementation, or AGPL framework is embedded; Lintel interoperates with the external StikDebug app through its documented URL scheme.

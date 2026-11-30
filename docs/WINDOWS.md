@@ -115,3 +115,8 @@ Safari handoff defaults off. Enabling it permits guest-requested localhost port 
 - Confirm low-storage/out-of-memory errors preserve both source images and existing disks.
 
 No checklist item above is implied complete by a passing portable test or source-check workflow.
+
+
+## In-app downloads and JIT activation
+
+Use Home → **Downloads & JIT setup** for firmware acquisition, prepared disk downloads, and the guided JIT flow. See [Downloads and JIT](DOWNLOADS-AND-JIT.md). Before building locally, run `python3 windows/scripts/prepare_download_catalog.py` to generate the SHA-256 catalog; the full GitHub build performs this automatically.
