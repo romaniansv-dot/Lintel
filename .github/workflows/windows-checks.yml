@@ -36,7 +36,24 @@ jobs:
           find windows/ios/Sources -name '*.swift' -print0 | while IFS= read -r -d '' file; do
             xcrun swiftc -frontend -parse -target arm64-apple-ios17.0 -sdk "$SDK" "$file"
           done
+      - name: Run actual Swift importer behavior tests
+        run: |
+          xcrun swiftc -swift-version 5 -parse-as-library windows/ios/Sources/MachineFiles.swift windows/tests/MachineImportTests.swift -o "$RUNNER_TEMP/lintel-import-tests"
+          "$RUNNER_TEMP/lintel-import-tests"
       - name: Verify Xcode project generation
         run: |
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate --spec windows/ios/project.yml
+  windows-preparation-syntax:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse cloud preparation PowerShell without executing disk operations
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $pwd 'windows/scripts/prepare_windows_cloud.ps1'), [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { $errors | Format-List; throw 'PowerShell syntax errors' }
+          Write-Host 'PowerShell parsed. No Windows disk was created and no provisioning execution is claimed.'

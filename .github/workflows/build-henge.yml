@@ -1,6 +1,20 @@
 name: Build Lintel Windows IPA (experimental)
+run-name: ${{ inputs.build_request_id && format('Windows disk {0}', inputs.build_request_id) || 'Lintel native IPA' }}
 on:
   workflow_dispatch:
+    inputs:
+      windows_iso_url:
+        description: 'Optional direct Microsoft ARM64 ISO URL for private disk preparation'
+        required: false
+        type: string
+      windows_iso_sha256:
+        description: 'ISO SHA-256'
+        required: false
+        type: string
+      build_request_id:
+        description: 'Disk assistant request ID'
+        required: false
+        type: string
   push:
     branches: ['remake/windows-first']
     paths: ['windows/**', '.github/workflows/build-henge.yml']
@@ -9,10 +23,11 @@ permissions:
   actions: read
   pull-requests: write
 concurrency:
-  group: lintel-native-${{ github.ref }}
+  group: lintel-${{ inputs.build_request_id || github.ref }}
   cancel-in-progress: true
 jobs:
   build:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_iso_url == '' }}
     runs-on: macos-26-intel
     timeout-minutes: 90
     steps:
@@ -79,3 +94,32 @@ jobs:
             const artifacts = await github.rest.actions.listWorkflowRunArtifacts({...context.repo, run_id: context.runId, per_page: 20});
             const links = artifacts.data.artifacts.map(a => `- [${a.name}](${runURL}/artifacts/${a.id})`).join('\n');
             for (const pr of prs.data) await github.rest.issues.createComment({...context.repo, issue_number: pr.number, body: body + '\n\n' + links});
+  windows-disk:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_iso_url != '' }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Require a private repository
+        shell: pwsh
+        env:
+          PRIVATE_REPOSITORY: ${{ github.event.repository.private }}
+        run: |
+          if ($env:PRIVATE_REPOSITORY -ne 'true') { throw 'Refusing to distribute Windows disk artifacts from a public repository.' }
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare ARM64 disk from user-provided Microsoft ISO
+        shell: pwsh
+        env:
+          WINDOWS_ISO_URL: ${{ inputs.windows_iso_url }}
+          WINDOWS_ISO_SHA256: ${{ inputs.windows_iso_sha256 }}
+        run: |
+          & ./windows/scripts/prepare_windows_cloud.ps1 -IsoUrl $env:WINDOWS_ISO_URL -IsoSHA256 $env:WINDOWS_ISO_SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lintel-Windows-disk-${{ github.run_id }}
+          path: windows/build/cloud-disk/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
