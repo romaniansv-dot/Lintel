@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       windows_iso_url:
-        description: 'Optional direct Microsoft ARM64 ISO URL for private disk preparation'
+        description: 'Optional direct Microsoft ARM64 ISO URL'
+        required: false
+        type: string
+      iso_release_tag:
+        description: 'Private chunked ISO upload tag from Lintel'
         required: false
         type: string
       windows_iso_sha256:
@@ -12,12 +16,12 @@ on:
         required: false
         type: string
       build_request_id:
-        description: 'Disk assistant request ID'
+        description: 'Optional disk assistant request ID'
         required: false
         type: string
   push:
     branches: ['remake/windows-first']
-    paths: ['windows/**', '.github/workflows/build-henge.yml']
+    paths: ['windows/**', '.github/workflows/build-henge.yml', '.github/workflows/iso-engine.yml']
 permissions:
   contents: read
   actions: read
@@ -27,7 +31,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.windows_iso_url == '' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.windows_iso_url == '' && inputs.iso_release_tag == '') }}
     runs-on: macos-26-intel
     timeout-minutes: 90
     steps:
@@ -50,10 +54,7 @@ jobs:
           bash windows/scripts/build_ios_deps.sh
           make ios-lib
           xcodegen generate --spec windows/ios/project.yml
-          xcodebuild -project windows/ios/Lintel.xcodeproj -scheme Lintel \
-            -configuration Release -sdk iphoneos \
-            -derivedDataPath windows/build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project windows/ios/Lintel.xcodeproj -scheme Lintel -configuration Release -sdk iphoneos -derivedDataPath windows/build/DerivedData CODE_SIGNING_ALLOWED=NO build
           mkdir -p windows/build/Payload
           cp -R windows/build/DerivedData/Build/Products/Release-iphoneos/Lintel.app windows/build/Payload/
           (cd windows/build && zip -qr Lintel-unsigned.ipa Payload)
@@ -85,41 +86,20 @@ jobs:
           script: |
             const fs = require('fs');
             const runURL = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const path = 'build-reports/native.log';
-            const log = fs.existsSync(path) ? fs.readFileSync(path, 'utf8') : 'No native log; inspect runner setup.';
-            const clean = log.replace(/\x1b\[[0-9;]*m/g, '').replace(/```/g, "'''");
-            const tail = clean.split('\n').slice(-100).join('\n').slice(-18000);
-            const body = `### Lintel native Xcode build: ${process.env.NATIVE_OUTCOME}\nCommit: ${context.sha}\nRun and artifacts: ${runURL}\n\n\`\`\`text\n${tail}\n\`\`\`\n\nUnsigned compilation is not device/JIT/Windows boot verification.`;
-            const prs = await github.rest.pulls.list({...context.repo, state: 'open', head: `${context.repo.owner}:remake/windows-first`});
-            const artifacts = await github.rest.actions.listWorkflowRunArtifacts({...context.repo, run_id: context.runId, per_page: 20});
-            const links = artifacts.data.artifacts.map(a => `- [${a.name}](${runURL}/artifacts/${a.id})`).join('\n');
-            for (const pr of prs.data) await github.rest.issues.createComment({...context.repo, issue_number: pr.number, body: body + '\n\n' + links});
+            const log = fs.existsSync('build-reports/native.log') ? fs.readFileSync('build-reports/native.log','utf8') : 'No native log';
+            const clean = log.replace(/\x1b\[[0-9;]*m/g,'').replace(/```/g,"'''");
+            const errors = clean.split('\n').filter(x=>/error:|fatal error|BUILD FAILED|Error [0-9]/i.test(x)).slice(-50).join('\n');
+            const tail = clean.split('\n').slice(-65).join('\n');
+            const assets = (await github.rest.actions.listWorkflowRunArtifacts({...context.repo,run_id:context.runId,per_page:20})).data.artifacts;
+            const links = assets.map(a=>`- [${a.name}](${runURL}/artifacts/${a.id})`).join('\n');
+            const body = `### Lintel ISO-import Xcode build: ${process.env.NATIVE_OUTCOME}\nCommit: ${context.sha}\n${runURL}\n\n\`\`\`text\n${(errors+'\n'+tail).slice(-20000)}\n\`\`\`\n${links}\n\nCompilation is not real-media ISO conversion or Windows boot verification.`;
+            await github.rest.issues.createComment({...context.repo,issue_number:1,body});
   windows-disk:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.windows_iso_url != '' }}
-    runs-on: windows-latest
-    timeout-minutes: 90
-    steps:
-      - name: Require a private repository
-        shell: pwsh
-        env:
-          PRIVATE_REPOSITORY: ${{ github.event.repository.private }}
-        run: |
-          if ($env:PRIVATE_REPOSITORY -ne 'true') { throw 'Refusing to distribute Windows disk artifacts from a public repository.' }
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Prepare ARM64 disk from user-provided Microsoft ISO
-        shell: pwsh
-        env:
-          WINDOWS_ISO_URL: ${{ inputs.windows_iso_url }}
-          WINDOWS_ISO_SHA256: ${{ inputs.windows_iso_sha256 }}
-        run: |
-          & ./windows/scripts/prepare_windows_cloud.ps1 -IsoUrl $env:WINDOWS_ISO_URL -IsoSHA256 $env:WINDOWS_ISO_SHA256
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Lintel-Windows-disk-${{ github.run_id }}
-          path: windows/build/cloud-disk/
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.windows_iso_url != '' || inputs.iso_release_tag != '') }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/iso-engine.yml
+    with:
+      windows_iso_url: ${{ inputs.windows_iso_url }}
+      iso_release_tag: ${{ inputs.iso_release_tag }}
+      windows_iso_sha256: ${{ inputs.windows_iso_sha256 }}
