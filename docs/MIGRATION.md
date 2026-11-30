@@ -40,4 +40,4 @@ The old Henge IPA workflow has been replaced by a manual Windows-only build work
 
 ## Validation boundary
 
-Run `make test` for the locally exercised portable suite. It does not compile Swift/Objective-C, execute ARM64 assembly, link Apple frameworks, or boot a guest. Native compile and full device validation remain release blockers. There is no prebuilt release or signed IPA from this work.
+Run `make test` for the locally exercised portable suite. It does not compile Swift/Objective-C, execute ARM64 assembly, link Apple frameworks, or boot a guest. Native compile/link and unsigned IPA packaging subsequently passed with Xcode 26.6 on GitHub Actions. See [the successful build](https://github.com/romaniansv-dot/Lintel/actions/runs/46480327348). Full device validation remains a release blocker. An unsigned IPA artifact exists, but there is no signed release.

@@ -2,7 +2,7 @@
 
 ## Status and prerequisites
 
-This branch is an experimental source migration. Portable C image tests and source checks pass locally; native iOS compilation, visual QA, JIT/MMU execution, Windows boot, and device compatibility remain unverified.
+This branch is an experimental source migration. Portable C image tests and source checks pass locally; full native compilation/linking has now passed in GitHub Actions with Xcode 26.6 and produced an unsigned IPA. Visual QA, JIT/MMU execution, Windows boot, and device compatibility remain unverified. See [the successful build](https://github.com/romaniansv-dot/Lintel/actions/runs/46480327348).
 
 For native builds: Apple Silicon macOS, a supported Xcode/iOS SDK, Python 3, xcodegen, meson, ninja, pkg-config, autoconf, automake, libtool, and libslirp. The image provisioner additionally assumes Homebrew under `/opt/homebrew`, wimlib, QEMU's EDK2 firmware files, and macOS hdiutil/diskutil. It is **not** a general-purpose ISO installer.
 
@@ -23,7 +23,7 @@ xcodebuild -project windows/ios/Lintel.xcodeproj -scheme Lintel \
 
 The last command is a compile/link check, not an installable signed app. Open the generated project to select your own team and unique bundle identifier before installing. There are no embedded personal signing credentials.
 
-The dependency script cross-compiles libffi, GLib, and libslirp. It may use a libslirp patch from `HUSK_REF/patches/libslirp-v4.9.1.patch` if a matching Husk checkout is supplied; this remains an upstream build dependency requiring macOS validation. Do not assume the experimental CI build succeeds before inspecting its logs. No dependency downloads were executed in the development sandbox.
+The dependency script cross-compiles libffi, GLib, and libslirp. It may use a libslirp patch from `HUSK_REF/patches/libslirp-v4.9.1.patch` if a matching Husk checkout is supplied; the dependency build completed successfully in the linked GitHub Actions run. No dependency downloads were executed in the local Linux development sandbox.
 
 ## Bring an existing prepared machine (preferred)
 
@@ -107,7 +107,7 @@ Safari handoff defaults off. Enabling it permits guest-requested localhost port 
 
 ## Validation checklist before release
 
-- Build the full signed app with Xcode, not just Swift parsing.
+- Full unsigned app compilation and linking: passed. Signed installation and on-device launch: still required.
 - Run `make test-core` on Apple Silicon and exercise ASID, MMU, exclusives, and unaligned memory paths.
 - Boot a licensed Windows ARM64 image on actual target devices with tested JIT enablement.
 - Inspect all native views at compact phone and iPad widths, Dynamic Type, light/dark mode, rotation, keyboard presentation, and import/error/unpack states.

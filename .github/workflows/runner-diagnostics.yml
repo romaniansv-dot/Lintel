@@ -1,4 +1,4 @@
-name: Diagnose Lintel native runner queue
+name: Lintel native build receipt
 on:
   push:
     branches: ['remake/windows-first']
@@ -7,36 +7,21 @@ on:
 permissions:
   contents: read
   actions: read
-  checks: read
   pull-requests: write
 jobs:
-  diagnose:
+  receipt:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/github-script@v7
         with:
           script: |
-            const runs = await github.rest.actions.listWorkflowRuns({...context.repo, workflow_id: 'build-henge.yml', branch: 'remake/windows-first', per_page: 3});
-            const reports = [];
-            for (const run of runs.data.workflow_runs) {
-              const jobs = await github.rest.actions.listJobsForWorkflowRun({...context.repo, run_id: run.id, per_page: 10});
-              const report = {url: run.html_url, status: run.status, conclusion: run.conclusion, created: run.created_at, updated: run.updated_at, jobs: []};
-              for (const job of jobs.data.jobs) {
-                const detail = {name: job.name, status: job.status, conclusion: job.conclusion, labels: job.labels, runner: job.runner_name, steps: job.steps};
-                const checkID = Number((job.check_run_url || '').split('/').pop());
-                if (checkID) {
-                  const check = await github.rest.checks.get({...context.repo, check_run_id: checkID});
-                  detail.output = check.data.output;
-                  const annotations = await github.rest.checks.listAnnotations({...context.repo, check_run_id: checkID, per_page: 20});
-                  detail.annotations = annotations.data;
-                }
-                report.jobs.push(detail);
-              }
-              reports.push(report);
-            }
-            const text = JSON.stringify(reports, null, 2).slice(0, 24000).replace(/```/g, "'''");
-            const body = `### Native runner diagnostics\n\n\`\`\`json\n${text}\n\`\`\``;
+            const runs = await github.rest.actions.listWorkflowRuns({...context.repo, workflow_id: 'build-henge.yml', branch: 'remake/windows-first', per_page: 10});
+            const run = runs.data.workflow_runs.find(r => r.status === 'completed' && r.conclusion === 'success');
+            if (!run) { core.setFailed('No successful full native build exists.'); return; }
+            const artifacts = await github.rest.actions.listWorkflowRunArtifacts({...context.repo, run_id: run.id, per_page: 20});
+            const entries = artifacts.data.artifacts.map(a => ({name: a.name, size: a.size_in_bytes, expired: a.expired, url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${run.id}/artifacts/${a.id}`}));
+            const body = `### Lintel IPA is built\n\nFull native Xcode build: **success**\nBuild: ${run.html_url}\nBuilt source commit: ${run.head_sha}\n\n` + entries.map(a => `- [${a.name}](${a.url}) — ${a.size} bytes${a.expired ? ' (expired)' : ''}`).join('\n') + '\n\nDownload the unsigned artifact, unzip it, and sign Lintel-unsigned.ipa with your own certificate before installing. Windows/firmware and JIT access are separate requirements. A compiled IPA is not physical-device or Windows-boot verification.';
             core.info(body);
             const prs = await github.rest.pulls.list({...context.repo, state: 'open', head: `${context.repo.owner}:remake/windows-first`});
             for (const pr of prs.data) await github.rest.issues.createComment({...context.repo, issue_number: pr.number, body});
