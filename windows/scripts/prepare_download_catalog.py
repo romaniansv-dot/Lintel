@@ -28,7 +28,7 @@ def verify_asset(asset, compressed):
 def main():
     assets = json.loads(CATALOG.read_text())
     for asset in assets:
-        if not asset['url'].startswith('https://raw.githubusercontent.com/qemu/qemu/55162f76c8d6698c22d9e805f29b1faf15d9724a/pc-bios/'):
+        if not asset['url'].startswith('https://raw.githubusercontent.com/qemu/qemu/ae35f033b874c627d81d51070187fbf55f0bf1a7/pc-bios/'):
             raise ValueError('Unpinned firmware URL')
         request = urllib.request.Request(asset['url'], headers={'User-Agent': 'Lintel-build-verification'})
         with urllib.request.urlopen(request, timeout=60) as response:

@@ -20,6 +20,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: python3 -m pip install PyYAML
+      - name: Install portable decompressor test dependency
+        run: sudo apt-get update -qq && sudo apt-get install -y libbz2-dev
       - run: make test
   swift-parse:
     runs-on: macos-26-intel

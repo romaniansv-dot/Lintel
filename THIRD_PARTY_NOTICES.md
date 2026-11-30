@@ -13,4 +13,4 @@ Windows is a Microsoft trademark. Lintel is not affiliated with Microsoft or App
 
 ## Optional downloaded firmware
 
-The in-app firmware catalog points to QEMU v9.2.0 commit 55162f76c8d6698c22d9e805f29b1faf15d9724a (EDK2 stable202302). Firmware is downloaded on user confirmation, not bundled. Full EDK2/OpenSSL/other notices are preserved verbatim in windows/ios/Sources/Resources/EDK2-LICENSES.txt and shown in the app. No StikJIT binary, StikDebug implementation, or AGPL framework is embedded; Lintel interoperates with the external StikDebug app through its documented URL scheme.
+The in-app firmware catalog points to QEMU v9.2.0 commit ae35f033b874c627d81d51070187fbf55f0bf1a7 (EDK2 stable202302). Firmware is downloaded on user confirmation, not bundled. Full EDK2/OpenSSL/other notices are preserved verbatim in windows/ios/Sources/Resources/EDK2-LICENSES.txt and shown in the app. No StikJIT binary, StikDebug implementation, or AGPL framework is embedded; Lintel interoperates with the external StikDebug app through its documented URL scheme.
