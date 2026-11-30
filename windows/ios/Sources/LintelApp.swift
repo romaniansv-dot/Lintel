@@ -12,9 +12,10 @@ struct LintelApp: App {
         WindowGroup {
             LintelHome(vm: vm)
                 .tint(.blue)
+                .onReceive(NotificationCenter.default.publisher(for: Notification.Name("LintelTransferChanged"))) { _ in vm.updateIdlePolicy() }
                 .onChange(of: phase) { _, next in
                     if next == .active { vm.onAppBecameActive() }
-                    if next == .background { WinIOSBridge.shared.flushDisks() }
+                    if next == .background { WinIOSBridge.shared.flushDisks(); UIApplication.shared.isIdleTimerDisabled = false }
                 }
         }
     }
@@ -32,7 +33,7 @@ struct LintelHome: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Your PC.\nA little more portable.")
+                        Text(vm.machineReady ? "Your Windows workspace." : "Let’s finish your PC.")
                             .font(.system(.largeTitle, design: .rounded, weight: .bold))
                             .fixedSize(horizontal: false, vertical: true)
                         Text("A Windows workspace, powered by an experimental ARM64 emulator.")
@@ -40,13 +41,14 @@ struct LintelHome: View {
                     }
                     .padding(.top, 12)
                     machineCard
+                    DeviceHealthCard(vm: vm)
                     Button { downloadCenter = true } label: {
                         Label("Downloads & JIT setup", systemImage: "arrow.down.circle.fill")
                             .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
                     }.buttonStyle(.bordered)
                     VStack(alignment: .leading, spacing: 16) {
                         Label("Before you start", systemImage: "checklist").font(.headline)
-                        readinessRow("Machine files", detail: vm.machineReady ? "Firmware, NVRAM, and disk found" : "Import your prepared Windows ARM64 machine", ready: vm.machineReady)
+                        readinessRow("Windows disk", detail: vm.machineReady ? "Machine files found — boot not yet verified" : "Continue setup: one Windows disk is required, not both formats", ready: vm.machineReady)
                         readinessRow("JIT access", detail: vm.isJITLive ? "Executable mapping available" : "Enable JIT with a compatible debugger", ready: vm.isJITLive)
                         Text("Windows and firmware are not included. Device compatibility, boot time, and performance are not yet verified for this Lintel build.")
                             .font(.footnote).foregroundStyle(.secondary)
@@ -71,7 +73,7 @@ struct LintelHome: View {
                         .accessibilityLabel("Settings")
                 }
             }
-            .sheet(isPresented: $setup, onDismiss: vm.syncFromBridge) { MachineSetup(vm: vm) }
+            .sheet(isPresented: $setup, onDismiss: vm.syncFromBridge) { GuidedMachineSetup(vm: vm) }
             .sheet(isPresented: $settings) { LintelSettings(vm: vm) }
             .sheet(isPresented: $downloadCenter, onDismiss: vm.syncFromBridge) { SetupCenterSheet(vm: vm) }
             .fullScreenCover(isPresented: $session) { LintelSession(vm: vm) }
@@ -251,7 +253,7 @@ struct LintelSettings: View {
                     Text("Diagnostics may contain device and runtime details. Review before sharing.").font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("About") {
-                    Text("Lintel · Windows-first experimental rebuild")
+                    Text("Lintel 0.3 · Guided machine setup")
                     Text("WindowsiOS by Ammaar Reshi; Henge and Husk by Leviidev; upstream contributors. GPL-2.0-or-later. See THIRD_PARTY_NOTICES.md for full notices.").font(.footnote)
                 }
             }

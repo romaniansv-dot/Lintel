@@ -101,7 +101,7 @@ final class SetupTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Send
 @MainActor
 final class RuntimeDownloads: ObservableObject {
     static let shared = RuntimeDownloads()
-    @Published private(set) var isBusy = false
+    @Published private(set) var isBusy = false { didSet { NotificationCenter.default.post(name: Notification.Name("LintelTransferChanged"), object: nil) } }
     @Published private(set) var status = "Nothing downloaded yet."
     @Published private(set) var progress: Double?
     @Published private(set) var receivedBytes: Int64 = 0

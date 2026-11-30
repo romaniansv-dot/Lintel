@@ -28,6 +28,8 @@ targets:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: Lintel
+        CFBundleShortVersionString: "0.3.0"
+        CFBundleVersion: "3"
         LSRequiresIPhoneOS: true
         LSApplicationQueriesSchemes: [stikdebug]
         UILaunchScreen: {}

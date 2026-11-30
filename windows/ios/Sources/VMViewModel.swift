@@ -89,6 +89,11 @@ final class VMViewModel: ObservableObject {
     @Published var activeSafariURL: IdentifiableURL? = nil
     @Published var useSafariForOAuth: Bool = WinIOSBridge.shared.useSafariForGuestLinks
 
+    @Published var isImportingMachine = false { didSet { updateIdlePolicy() } }
+    @Published var keepAwake = true
+    func updateIdlePolicy() {
+        UIApplication.shared.isIdleTimerDisabled = keepAwake && (isVMRunning || isUnpacking || isImportingMachine || RuntimeDownloads.shared.isBusy)
+    }
     @Published var machineReady = false
     @Published var pendingGuestURL: IdentifiableURL? = nil
     @Published var configurationError: String? = nil
@@ -244,6 +249,7 @@ final class VMViewModel: ObservableObject {
         usbTabletReady = b.usbTabletReady
         usbEventsDelivered = b.usbEventsDelivered
         machineReady = b.hasProvisionedMachine()
+        updateIdlePolicy()
     }
 
     func onAppBecameActive() {
@@ -257,7 +263,7 @@ final class VMViewModel: ObservableObject {
     func startOrRetry() {
         let bridge = WinIOSBridge.shared
         configurationError = nil
-        guard !RuntimeDownloads.shared.isBusy else {
+        guard !RuntimeDownloads.shared.isBusy, !isImportingMachine else {
             configurationError = "Wait for downloads and verification to finish first."
             return
         }

@@ -8,6 +8,7 @@ all ios-lib test-core clean:
 test-portable:
 	python3 windows/tests/test_sparse.py
 	python3 windows/tests/test_downloads.py
+	python3 windows/tests/test_cloud_pack.py
 check:
 	python3 windows/scripts/check_project.py
 test: test-portable check
