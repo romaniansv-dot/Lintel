@@ -3,8 +3,11 @@ on:
   pull_request:
     paths: ['windows/**', 'Makefile', 'docs/WINDOWS.md', 'docs/MIGRATION.md', '.github/workflows/**']
   push:
-    branches: ['remake/windows-first']
+    branches: ['main']
   workflow_dispatch:
+concurrency:
+  group: lintel-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -19,7 +22,7 @@ jobs:
       - run: python3 -m pip install PyYAML
       - run: make test
   swift-parse:
-    runs-on: xcode-27
+    runs-on: macos-26-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
