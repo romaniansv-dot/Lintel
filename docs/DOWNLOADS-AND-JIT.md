@@ -14,7 +14,7 @@ Developers must run `python3 windows/scripts/prepare_download_catalog.py` before
 
 ### Windows
 
-The setup screen links directly to Microsoft's Windows 11 ARM64 download page and the repository provisioning guide. A Windows ISO, VHDX, QCOW2, or ZIP is **not** a ready-to-run Lintel raw disk; downloading or renaming one does not install Windows. Prepare a `windows11.img` or `windows11.hvsparse` with the documented Mac provisioning workflow. Use a valid Windows license.
+The setup screen links directly to Microsoft's Windows 11 ARM64 download page and the repository provisioning guide. A Windows ISO, VHDX, QCOW2, or ZIP is **not** a ready-to-run Lintel raw disk; downloading or renaming one does not install Windows. Prepare a `windows11.img` or `windows11.hvsparse` with the documented Mac provisioning workflow. The inherited provisioner currently expects the specific ARM64 retail ESD layout/indices documented in WINDOWS.md, not an arbitrary downloaded ISO; media conversion/extraction remains a separate user step. Use a valid Windows license.
 
 You can import the prepared disk through Files, or enter your own HTTPS URL and the disk provider's SHA-256 in **Download and verify disk**. Use a trusted provider and checksum. A checksum supplied by an untrusted source does not establish authenticity. The app streams to temporary storage, checks SHA-256 in bounded chunks off the UI thread, validates the supported format/size, and publishes only a verified file without overwriting an existing disk. Compressed hvsparse is preferable for transfer. Unpacking still needs room for the guest disk.
 

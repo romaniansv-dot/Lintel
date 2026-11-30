@@ -4,7 +4,7 @@
 
 This Windows-first rebuild uses [WindowsiOS](https://github.com/ammaarreshi/WindowsiOS) as its runtime foundation, with a new Lintel setup and session flow. It preserves attribution to WindowsiOS, [Henge](https://github.com/Leviidev/Henge), [Husk](https://github.com/Leviidev/Husk), and their contributors.
 
-> **Development status:** source migration, not a verified release. The full ARM64 iOS app and native dependencies **compiled and linked successfully with Xcode 26.6 on GitHub Actions**, and an unsigned IPA was packaged and ZIP-validated. [Download build artifacts](https://github.com/romaniansv-dot/Lintel/actions/runs/46480327348). Physical-device installation, native visual QA, JIT execution, and Windows boot remain unverified. No performance claims are provided.
+> **Development status:** source migration, not a verified release. The full ARM64 iOS app and native dependencies **compiled and linked successfully with Xcode 26.6 on GitHub Actions**, and an unsigned IPA was packaged and ZIP-validated. [Download build artifacts](https://github.com/romaniansv-dot/Lintel/actions/runs/46485390296). Physical-device installation, native visual QA, JIT execution, and Windows boot remain unverified. No performance claims are provided.
 
 ## What's different
 
@@ -27,7 +27,7 @@ python3 -m pip install PyYAML
 make test
 ```
 
-This compiles the actual C sparse-image tool, runs its regression suite, and checks source/configuration invariants. It does **not** test ARM64 JIT execution, Windows boot, Swift type checking, or UIKit layout.
+This compiles the actual C sparse-image tool and bounded firmware decompressor, runs 42 regression tests, and checks source/configuration invariants. It does **not** test ARM64 JIT execution, Windows boot, Swift type checking, or UIKit layout.
 
 ### Apple Silicon Mac
 
@@ -44,7 +44,7 @@ xcodegen generate --spec windows/ios/project.yml
 open windows/ios/Lintel.xcodeproj
 ```
 
-Select the **Lintel** scheme, your own signing team and a unique bundle identifier, and build for a physical device. The deployment target is iOS 17+, but an available, compatible JIT mechanism and enough process memory are additional requirements—not guaranteed by the deployment target. Dependency cross-compilation and full linking still need validation on macOS.
+Select the **Lintel** scheme, your own signing team and a unique bundle identifier, and build for a physical device. The deployment target is iOS 17+, but an available, compatible JIT mechanism and enough process memory are additional requirements—not guaranteed by the deployment target. Dependency cross-compilation and full linking passed in the linked GitHub Xcode build; physical-device validation is still required.
 
 The **Build Lintel Windows IPA (experimental)** workflow runs on Windows-source changes to the remake branch and can also be launched manually. Its full Xcode build has passed and produced an unsigned IPA artifact; it does not publish a release. The IPA must be signed before installation. Intel macOS runners avoid the currently constrained ARM runner queue; they cross-compile the app for ARM64 iOS.
 

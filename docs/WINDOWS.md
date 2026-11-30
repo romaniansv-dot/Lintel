@@ -2,7 +2,7 @@
 
 ## Status and prerequisites
 
-This branch is an experimental source migration. Portable C image tests and source checks pass locally; full native compilation/linking has now passed in GitHub Actions with Xcode 26.6 and produced an unsigned IPA. Visual QA, JIT/MMU execution, Windows boot, and device compatibility remain unverified. See [the successful build](https://github.com/romaniansv-dot/Lintel/actions/runs/46480327348).
+This branch is an experimental source migration. Portable C image tests and source checks pass locally; full native compilation/linking has now passed in GitHub Actions with Xcode 26.6 and produced an unsigned IPA. Visual QA, JIT/MMU execution, Windows boot, and device compatibility remain unverified. See [the successful build](https://github.com/romaniansv-dot/Lintel/actions/runs/46485390296).
 
 For native builds: Apple Silicon macOS, a supported Xcode/iOS SDK, Python 3, xcodegen, meson, ninja, pkg-config, autoconf, automake, libtool, and libslirp. The image provisioner additionally assumes Homebrew under `/opt/homebrew`, wimlib, QEMU's EDK2 firmware files, and macOS hdiutil/diskutil. It is **not** a general-purpose ISO installer.
 
