@@ -1,0 +1,37 @@
+name: Lintel Windows checks
+on:
+  pull_request:
+    paths: ['windows/**', 'Makefile', 'docs/WINDOWS.md', 'docs/MIGRATION.md', '.github/workflows/**']
+  push:
+    branches: ['remake/windows-first']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install PyYAML
+      - run: make test
+  swift-parse:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse every Swift source against the installed iOS SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          find windows/ios/Sources -name '*.swift' -print0 | while IFS= read -r -d '' file; do
+            xcrun swiftc -frontend -parse -target arm64-apple-ios17.0 -sdk "$SDK" "$file"
+          done
+      - name: Verify Xcode project generation
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen generate --spec windows/ios/project.yml
