@@ -8,6 +8,7 @@
 
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
+#include <errno.h>
 #include <mach/mach_time.h>
 #include <os/lock.h>
 #include <sys/stat.h>
@@ -346,7 +347,8 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             unlink(tmpDst.fileSystemRepresentation);
             UnpackCtx ctx = {.bridge = self, .lastUpdate = 0};
-            int rc = hv_sparse_unpack(src.fileSystemRepresentation, tmpDst.fileSystemRepresentation, unpack_progress_cb, &ctx);
+            HvSparseError unpackError = {0};
+            int rc = hv_sparse_unpack_ex(src.fileSystemRepresentation, tmpDst.fileSystemRepresentation, unpack_progress_cb, &ctx, &unpackError);
             dispatch_async(dispatch_get_main_queue(), ^{
                 self->_unpacking = NO;
                 if (rc == 0) {
@@ -363,7 +365,21 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
                     // Keep the packed source; the user can remove it in Files after verification.
                 } else {
                     unlink(tmpDst.fileSystemRepresentation);
-                    self->_vmStatus = @"Error: failed to unpack windows11.hvsparse";
+                    NSString *detail;
+                    if (unpackError.system_errno == ENOSPC || unpackError.system_errno == EDQUOT) {
+                        detail = @"Not enough free storage to unpack Windows. Free space and try again; keep the original file.";
+                    } else if (unpackError.kind == HV_SPARSE_BAD_FORMAT) {
+                        detail = @"The Windows disk file is incomplete or invalid. Verify its SHA-256 against the converter's SHA256SUMS and copy it again if needed.";
+                    } else if (unpackError.kind == HV_SPARSE_MEMORY) {
+                        detail = @"Not enough memory to unpack Windows. Close other apps and try again.";
+                    } else {
+                        NSString *stage = @"unpacking";
+                        if (unpackError.kind == HV_SPARSE_SOURCE_OPEN || unpackError.kind == HV_SPARSE_SOURCE_READ) stage = @"reading the packed disk";
+                        else if (unpackError.kind == HV_SPARSE_DEST_CREATE || unpackError.kind == HV_SPARSE_DEST_SIZE || unpackError.kind == HV_SPARSE_DEST_WRITE || unpackError.kind == HV_SPARSE_DEST_SYNC) stage = @"creating the Windows disk";
+                        NSString *reason = unpackError.system_errno ? [NSError errorWithDomain:NSPOSIXErrorDomain code:unpackError.system_errno userInfo:nil].localizedDescription : @"unknown error";
+                        detail = [NSString stringWithFormat:@"Error %@: %@ (code %d). The original disk is preserved.", stage, reason, unpackError.system_errno];
+                    }
+                    self->_vmStatus = detail;
                     dispatch_async(self->_diagQueue, ^{ [self writeDiagnosticsSnapshot]; });
                     [self notifyChanged];
                 }

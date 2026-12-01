@@ -17,4 +17,19 @@ int hv_sparse_pack_progress(const char *src, const char *dst, void (*progress)(u
 /* Both: unpack into a sparse file. progress(done, total, opaque) may be NULL. Returns 0 or -1. */
 int hv_sparse_unpack(const char *src, const char *dst, void (*progress)(uint64_t done, uint64_t total, void *opaque), void *opaque);
 
+/* Structured failure information; system_errno is meaningful for I/O errors. */
+typedef enum {
+    HV_SPARSE_NONE = 0, HV_SPARSE_SOURCE_OPEN, HV_SPARSE_BAD_FORMAT,
+    HV_SPARSE_SOURCE_READ, HV_SPARSE_DEST_CREATE, HV_SPARSE_DEST_SIZE,
+    HV_SPARSE_DEST_WRITE, HV_SPARSE_DEST_SYNC, HV_SPARSE_MEMORY
+} HvSparseErrorKind;
+typedef struct {
+    HvSparseErrorKind kind;
+    int system_errno;
+    uint64_t position;
+} HvSparseError;
+int hv_sparse_unpack_ex(const char *src, const char *dst,
+                        void (*progress)(uint64_t, uint64_t, void *), void *opaque,
+                        HvSparseError *error);
+
 #endif
