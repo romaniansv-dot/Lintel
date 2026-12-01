@@ -15,7 +15,19 @@ try {
     Write-Host 'PASS: production virtual disk setup and partition verification.'
     'PASS: disposable VHD fixture' | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'lintel-vhd-result.txt') -Encoding UTF8
 } catch {
-    ('FAIL: ' + $_.Exception.Message) | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'lintel-vhd-result.txt') -Encoding UTF8
+    $failure = $_.Exception.Message
+    try {
+        $testDisk = @(Get-DiskImage -ImagePath $vhd -ErrorAction Stop | Get-Disk -ErrorAction Stop)
+        if ($testDisk.Count -eq 1 -and -not $testDisk[0].IsBoot -and -not $testDisk[0].IsSystem) {
+            $summary = @(Get-Partition -DiskNumber $testDisk[0].Number -ErrorAction Stop | ForEach-Object {
+                $kind = ([string]$_.GptType).Trim('{}')
+                if ($kind.Length -gt 8) { $kind = $kind.Substring(0, 8) }
+                '{0}:{1}/{2}' -f $_.PartitionNumber, $kind, [int][char]$_.DriveLetter
+            }) -join ','
+            $failure = 'all=' + $summary + ' ' + $failure
+        }
+    } catch { $failure += ' diagnostic-error' }
+    ('FAIL: ' + $failure) | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'lintel-vhd-result.txt') -Encoding UTF8
     throw
 } finally {
     if (Test-Path -LiteralPath $vhd) {
