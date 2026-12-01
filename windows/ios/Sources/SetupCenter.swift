@@ -106,10 +106,16 @@ struct JITSetup: View {
                 }.disabled(vm.isJITLive || vm.isWaitingForJIT)
                 if method == "stikdebug" {
                     Text(vm.stikDebugInstalled ? "StikDebug is installed." : "StikDebug was not detected. Install it before requesting JIT.")
+                    if #available(iOS 27.0, *) {
+                        NavigationLink("Pair on this iPhone or iPad (iOS 27+)") { StikDebugOnDevicePairing() }
+                    } else {
+                        Text("On-device pairing requires iOS or iPadOS 27 or later. On older versions, use StikDebug's computer pairing-file instructions.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     Link("Download StikDebug", destination: URL(string: "https://github.com/StikDebug/StikDebug/releases/latest")!)
                     Link("Pairing and setup instructions", destination: URL(string: "https://github.com/StikDebug/StikDebug/blob/main/PAIRING.md")!)
                     Link("LocalDevVPN", destination: URL(string: "https://apps.apple.com/app/localdevvpn/id6755608044")!)
-                    Text("Requires a compatible iOS version (StikDebug documents 17.4+), Developer Mode, a valid pairing file imported into StikDebug, and its supported loopback VPN setup. Lintel sends its bundled matching JIT script, not your pairing file. It does not silently download developer disk images or upload device credentials.")
+                    Text("Requires a compatible iOS version, Developer Mode, a valid pairing file in StikDebug, and its supported loopback VPN setup. On iOS/iPadOS 27 or later, StikDebug can create the pairing file on this device; earlier versions require the computer pairing method. Lintel sends its bundled matching JIT script, not your pairing file. It does not silently download developer disk images or upload device credentials.")
                         .font(.footnote).foregroundStyle(.secondary)
                     if ProcessInfo.processInfo.environment["LC_HOME_PATH"] != nil {
                         Text("Inside LiveContainer, enable ‘Use LiveContainer’s Bundle ID’ in its settings. Compatibility still needs device testing.").font(.footnote)
@@ -132,6 +138,43 @@ struct JITSetup: View {
         }
         .navigationTitle("JIT acceleration")
         .onAppear { vm.onAppBecameActive() }
+    }
+}
+
+/// Pairing is performed by the separate StikDebug app; Lintel never reads its credentials.
+struct StikDebugOnDevicePairing: View {
+    @Environment(\.openURL) private var openURL
+    @Environment(\.dismiss) private var dismiss
+    @State private var openFailed = false
+
+    var body: some View {
+        Form {
+            Section("Pair on this device") {
+                Text("On iOS or iPadOS 27 or later, an up-to-date StikDebug can pair this device without a computer. Pairing happens in StikDebug, not inside Lintel.")
+                Text("1. Install or update StikDebug, then open it.")
+                Text("2. In StikDebug, open Settings → Pair a Device → Pair iPhone or iPad. Follow and approve the on-screen pairing steps.")
+                Text("3. Set up its required loopback VPN, such as LocalDevVPN, and enable Developer Mode if needed.")
+                Text("4. Return to Lintel, select StikDebug, and tap Enable JIT. Wait until Lintel shows its executable-code self-test passed.")
+                Button("Open StikDebug", systemImage: "arrow.up.right.square") {
+                    // The registered URL scheme opens StikDebug; its settings are selected by the user.
+                    openURL(URL(string: "stikdebug://open")!) { accepted in
+                        if !accepted { openFailed = true }
+                    }
+                }.frame(minHeight: 44)
+                if openFailed {
+                    Text("Could not open StikDebug. Install it or open it from the Home Screen, then follow the steps above.").foregroundStyle(.red)
+                }
+                Link("Download StikDebug", destination: URL(string: "https://github.com/StikDebug/StikDebug/releases/latest")!)
+                Link("StikDebug pairing instructions", destination: URL(string: "https://github.com/StikDebug/StikDebug/blob/main/PAIRING.md")!)
+                Link("LocalDevVPN", destination: URL(string: "https://apps.apple.com/app/localdevvpn/id6755608044")!)
+            }
+            Section("Privacy and compatibility") {
+                Text("StikDebug stores its own pairing credentials. Never share your pairing file. Changing or resetting your passcode can invalidate it.")
+                Text("Pairing alone does not enable JIT. Lintel must be signed with get-task-allow, and StikDebug and Lintel's JIT integration must work on your device. This flow has not yet been verified on physical hardware.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button("Back to JIT setup") { dismiss() }.frame(minHeight: 44)
+            }
+        }.navigationTitle("On-device pairing")
     }
 }
 
