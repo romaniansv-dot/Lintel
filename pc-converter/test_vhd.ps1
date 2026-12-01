@@ -25,7 +25,23 @@ try {
                 '{0}:{1}/{2}' -f $_.PartitionNumber, $kind, [int][char]$_.DriveLetter
             }) -join ','
             $volumes = @(Get-Volume -ErrorAction Stop | Where-Object { $_.FileSystemLabel -in @('LINTEL_EFI','LintelWindows') } | ForEach-Object { '{0}:{1}' -f $_.FileSystemLabel, [int][char]$_.DriveLetter }) -join ','
-            $failure = 'vol=' + $volumes + ' all=' + $summary + ' ' + $failure
+            Add-Type -TypeDefinition @'
+using System; using System.Text; using System.Runtime.InteropServices;
+public static class LintelVolumeTest {
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  public static extern bool GetVolumeNameForVolumeMountPoint(string path, StringBuilder name, int length);
+}
+'@
+            $efi = @(Get-Partition -DiskNumber $testDisk[0].Number | Where-Object { [string]$_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' })
+            $efiVol = @($efi | Get-Volume)
+            $matches = @()
+            foreach ($code in 67..90) {
+                $letter = [char]$code; $buf = New-Object Text.StringBuilder 1024
+                if ([LintelVolumeTest]::GetVolumeNameForVolumeMountPoint("${letter}:\", $buf, $buf.Capacity)) {
+                    if ($efiVol.Count -eq 1 -and $buf.ToString().TrimEnd('\') -eq ([string]$efiVol[0].Path).TrimEnd('\')) { $matches += [string]$letter }
+                }
+            }
+            $failure = 'EFIvol=' + $efiVol.Count + ' paths=' + ($matches -join ',') + ' vol=' + $volumes + ' all=' + $summary + ' ' + $failure
         }
     } catch { $failure += ' diagnostic-error' }
     ('FAIL: ' + $failure) | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'lintel-vhd-result.txt') -Encoding UTF8
