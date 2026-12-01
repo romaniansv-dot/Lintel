@@ -110,6 +110,28 @@ class SparseTests(unittest.TestCase):
             self.assertFalse(dst.exists())
             self.assertTrue(source.exists())
 
+    def test_sparse_unpack_skips_zero_blocks_and_handles_large_offsets(self):
+        # The physical disk can be far smaller than its 64 GiB logical size.
+        logical = 64 * 1024**3
+        offset = logical - 3 * 1024 * 1024 + 17
+        data = bytearray(1024 * 1024)
+        data[0:3] = b'abc'; data[700000:700003] = b'xyz'
+        source, dst = self.root/'packed-large', self.root/'large.img'
+        source.write_bytes(self.header(logical)+self.record(offset, data)+bytes(16))
+        self.run_tool('unpack', source, dst)
+        self.assertEqual(dst.stat().st_size, logical)
+        with dst.open('rb') as f:
+            f.seek(offset - 1); self.assertEqual(f.read(len(data)+2), bytes(1)+data+bytes(1))
+            f.seek(1024); self.assertEqual(f.read(4096), bytes(4096))
+        # Linux CI uses sparse files; do not assume storage accounting on every OS.
+        if sys.platform.startswith('linux'):
+            self.assertLess(dst.stat().st_blocks * 512, len(data) // 4)
+    def test_adjacent_unaligned_records_preserve_bytes(self):
+        raw = self.unpack_data(self.header(16384) + self.record(1, b'A'+bytes(5000)) +
+                               self.record(5002, b'B'+bytes(3000)) + bytes(16), True)
+        expected = bytearray(16384); expected[1] = ord('A'); expected[5002] = ord('B')
+        self.assertEqual(raw.read_bytes(), expected)
+
     def test_legacy_little_endian_record(self):
         raw = self.unpack_data(self.header(64)+self.record(8,b'abc')+bytes(16), True)
         self.assertEqual(raw.read_bytes(), bytes(8)+b'abc'+bytes(53))

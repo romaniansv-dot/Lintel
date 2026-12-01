@@ -61,6 +61,30 @@ static int nonzero(const unsigned char *p, size_t n) {
     for (size_t i = 0; i < n; i++) if (p[i]) return 1;
     return 0;
 }
+/* A packed record may contain mostly zeroes (the Windows packer records a
+   whole 1 MiB chunk whenever any byte is nonzero). Newly truncated output is
+   already zero, so never allocate its all-zero blocks. Group adjacent nonzero
+   blocks to avoid one pwrite syscall per block. This preserves exact bytes even
+   for unaligned legacy records and keeps storage use much lower on sparse FS. */
+static int write_sparse_record(int fd, const unsigned char *buf, size_t length, uint64_t offset) {
+    const size_t block_size = 4096;
+    size_t pos = 0, run_start = 0, run_length = 0;
+    while (pos < length) {
+        size_t n = block_size - (size_t)((offset + pos) % block_size);
+        if (n > length - pos) n = length - pos;
+        if (nonzero(buf + pos, n)) {
+            if (!run_length) run_start = pos;
+            run_length += n;
+        } else if (run_length) {
+            if (pwrite_all(fd, buf + run_start, run_length, offset + run_start)) return -1;
+            run_length = 0;
+        }
+        pos += n;
+    }
+    if (run_length && pwrite_all(fd, buf + run_start, run_length, offset + run_start)) return -1;
+    return 0;
+}
+
 static int open_source(const char *path, struct stat *st) {
     int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return -1;
@@ -169,7 +193,7 @@ int hv_sparse_unpack_ex(const char *src, const char *dst,
         if (length > CHUNK || offset < last_end || offset > size || length > size - offset)
             FAIL(HV_SPARSE_BAD_FORMAT, 0);
         READ_EXACT(buf, (size_t)length);
-        if (pwrite_all(out, buf, (size_t)length, offset)) FAIL(HV_SPARSE_DEST_WRITE, errno);
+        if (write_sparse_record(out, buf, (size_t)length, offset)) FAIL(HV_SPARSE_DEST_WRITE, errno);
         last_end = offset + length;
         if (progress) progress(last_end, size, opaque);
     }
