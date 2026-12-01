@@ -24,7 +24,8 @@ try {
                 if ($kind.Length -gt 8) { $kind = $kind.Substring(0, 8) }
                 '{0}:{1}/{2}' -f $_.PartitionNumber, $kind, [int][char]$_.DriveLetter
             }) -join ','
-            $failure = 'all=' + $summary + ' ' + $failure
+            $volumes = @(Get-Volume -ErrorAction Stop | Where-Object { $_.FileSystemLabel -in @('LINTEL_EFI','LintelWindows') } | ForEach-Object { '{0}:{1}' -f $_.FileSystemLabel, [int][char]$_.DriveLetter }) -join ','
+            $failure = 'vol=' + $volumes + ' all=' + $summary + ' ' + $failure
         }
     } catch { $failure += ' diagnostic-error' }
     ('FAIL: ' + $failure) | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'lintel-vhd-result.txt') -Encoding UTF8
