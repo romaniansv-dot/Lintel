@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Modified 2026-12-01: validate diskpart working path and report copy failures.
 $ErrorActionPreference = 'Stop'
 $transcript = $false
 try {
@@ -46,6 +47,7 @@ try {
     if ($folder.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) { Write-Host 'Cancelled.'; exit 0 }
     $base = $folder.SelectedPath
     $folder.Dispose()
+    if ($base -match '[^\x20-\x7E]') { throw 'Choose a working folder with only ASCII characters in its path. The Windows disk tool cannot safely handle this path.' }
     $drive = [IO.Path]::GetPathRoot($base)
     if ($drive -notmatch '^[A-Za-z]:\\$') { throw 'Choose a local drive, not a network/UNC folder.' }
     $volume = Get-Volume -DriveLetter $drive.Substring(0,1)
@@ -96,6 +98,7 @@ try {
     Write-Host ('ERROR: ' + $_.Exception.Message) -ForegroundColor Red
     Write-Host $_.ScriptStackTrace
     if ($env:LINTEL_OUTPUT) { Write-Host ('Output/log folder: ' + $env:LINTEL_OUTPUT) }
+    if ($partial -and (Test-Path -LiteralPath $partial)) { Write-Host ('Incomplete copy retained at: ' + $partial) }
     exit 1
 } finally {
     if ($transcript) { Stop-Transcript | Out-Null }
