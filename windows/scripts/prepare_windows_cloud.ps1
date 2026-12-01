@@ -89,32 +89,76 @@ exit
     $disks = @(Get-DiskImage -ImagePath $vhd -ErrorAction Stop | Get-Disk -ErrorAction Stop)
     if ($disks.Count -ne 1 -or $disks[0].IsBoot -or $disks[0].IsSystem -or $disks[0].Size -ne 64GB -or $disks[0].PartitionStyle -ne 'RAW') { throw 'Refusing to partition an unexpected disk.' }
     $diskNumber = [int]$disks[0].Number
-    $commands = @"
+    $efiCommands = @"
 select disk $diskNumber
 convert gpt
 create partition efi size=260
 format quick fs=fat32 label="LINTEL_EFI"
 assign
-create partition msr size=16
+exit
+"@
+    $commandPath = Join-Path $root 'format-efi.txt'
+    $efiCommands | Set-Content -LiteralPath $commandPath -Encoding ascii
+    & diskpart.exe /s $commandPath
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create the EFI partition on the isolated virtual disk.' }
+    # Windows may create an MSR automatically when converting to GPT. Do not
+    # assume partition numbers or create a second MSR if one already exists.
+    $existing = @(Get-Partition -DiskNumber $diskNumber -ErrorAction Stop)
+    $reservedType = [Guid]'e3c9e316-0b5c-4db8-817d-f92df00215ae'
+    $efiType = [Guid]'c12a7328-f81f-11d2-ba4b-00a0c93ec93b'
+    $dataType = [Guid]'ebd0a0a2-b9e5-4433-87c0-68b6b72699c7'
+    $reservedCount = @($existing | Where-Object { [Guid]$_.GptType -eq $reservedType }).Count
+    if ($reservedCount -gt 1 -or @($existing | Where-Object { [Guid]$_.GptType -eq $efiType }).Count -ne 1 -or @($existing | Where-Object { [Guid]$_.GptType -eq $dataType }).Count -ne 0) { throw 'Unexpected initial virtual disk layout.' }
+    $checkDisk = @(Get-DiskImage -ImagePath $vhd -ErrorAction Stop | Get-Disk -ErrorAction Stop)
+    if ($checkDisk.Count -ne 1 -or $checkDisk[0].Number -ne $diskNumber -or $checkDisk[0].IsBoot -or $checkDisk[0].IsSystem -or $checkDisk[0].Size -ne 64GB) { throw 'Virtual disk identity changed before OS partition creation.' }
+    $msrCommand = if ($reservedCount -eq 0) { 'create partition msr size=16' } else { '' }
+    $osCommands = @"
+select disk $diskNumber
+$msrCommand
 create partition primary
 format quick fs=ntfs label="LintelWindows"
 assign
 exit
 "@
-    $commandPath = Join-Path $root 'format-virtual-disk.txt'
-    $commands | Set-Content -LiteralPath $commandPath -Encoding ascii
+    $commandPath = Join-Path $root 'format-os.txt'
+    $osCommands | Set-Content -LiteralPath $commandPath -Encoding ascii
     & diskpart.exe /s $commandPath
-    if ($LASTEXITCODE -ne 0) { throw 'Could not partition the isolated virtual disk.' }
-    # diskpart chooses free letters at assignment time, avoiding a stale or
-    # incomplete Get-Volume snapshot. Resolve them only from our validated disk.
-    # Resolve each partition directly. Do not retain an enumerated collection of
-    # live Storage provider objects: some hosts report stale data after diskpart.
-    $efiPartitions = @(Get-Partition -DiskNumber $diskNumber -PartitionNumber 1 -ErrorAction Stop | Select-Object PartitionNumber,GptType,DriveLetter,AccessPaths,IsHidden,IsOffline)
-    $osPartitions = @(Get-Partition -DiskNumber $diskNumber -PartitionNumber 3 -ErrorAction Stop | Select-Object PartitionNumber,GptType,DriveLetter,AccessPaths,IsHidden,IsOffline)
-    if ($efiPartitions.Count -ne 1 -or $osPartitions.Count -ne 1) { throw 'Unexpected virtual disk partition layout. Refusing to apply Windows.' }
-    $efiPartition = $efiPartitions[0]; $osPartition = $osPartitions[0]
-    if ([Guid]$efiPartition.GptType -ne [Guid]'c12a7328-f81f-11d2-ba4b-00a0c93ec93b' -or [Guid]$osPartition.GptType -ne [Guid]'ebd0a0a2-b9e5-4433-87c0-68b6b72699c7' -or -not $efiPartition.DriveLetter -or -not $osPartition.DriveLetter -or $efiPartition.DriveLetter -eq $osPartition.DriveLetter) { throw ('Partition mismatch EFI={0}/{1} OS={2}/{3}' -f $efiPartition.GptType, [int][char]$efiPartition.DriveLetter, $osPartition.GptType, [int][char]$osPartition.DriveLetter) }
-    $esp = [string]$efiPartition.DriveLetter; $os = [string]$osPartition.DriveLetter
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create the OS partition on the isolated virtual disk.' }
+    $partitions = @(Get-Partition -DiskNumber $diskNumber -ErrorAction Stop)
+    $efiPartitions = @($partitions | Where-Object { [Guid]$_.GptType -eq $efiType })
+    $osPartitions = @($partitions | Where-Object { [Guid]$_.GptType -eq $dataType })
+    $reservedPartitions = @($partitions | Where-Object { [Guid]$_.GptType -eq $reservedType })
+    if ($efiPartitions.Count -ne 1 -or $osPartitions.Count -ne 1 -or $reservedPartitions.Count -ne 1) { throw 'Unexpected virtual disk partition types. Refusing to apply Windows.' }
+    # DriveLetter is often NUL for EFI partitions even after diskpart assigned
+    # a letter. Map the partition's own volume GUID to a mounted drive letter
+    # using the Windows mount manager; do not infer by label or disk number.
+    if (-not ('LintelVolumeMapping' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class LintelVolumeMapping {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    public static extern bool GetVolumeNameForVolumeMountPoint(string path, StringBuilder name, int length);
+}
+'@
+    }
+    function Find-PartitionLetter($partition) {
+        $volumes = @($partition | Get-Volume -ErrorAction Stop)
+        if ($volumes.Count -ne 1 -or -not $volumes[0].Path) { throw 'Could not resolve a unique virtual-disk volume.' }
+        $volumePath = ([string]$volumes[0].Path).TrimEnd('\')
+        $matches = @()
+        foreach ($code in 65..90) {
+            $letter = [char]$code
+            $buffer = New-Object Text.StringBuilder 1024
+            if ([LintelVolumeMapping]::GetVolumeNameForVolumeMountPoint("${letter}:\", $buffer, $buffer.Capacity) -and [string]::Equals($buffer.ToString().TrimEnd('\'), $volumePath, [StringComparison]::OrdinalIgnoreCase)) { $matches += [string]$letter }
+        }
+        if ($matches.Count -ne 1) { throw 'Could not map a unique drive letter to a virtual-disk volume.' }
+        return $matches[0]
+    }
+    $esp = Find-PartitionLetter $efiPartitions[0]
+    $os = Find-PartitionLetter $osPartitions[0]
+    if ($esp -eq $os) { throw 'Virtual disk volume letters unexpectedly match.' }
     Write-Host ('Temporary virtual disk letters: EFI ' + $esp + ':, Windows ' + $os + ':')
     & dism.exe /Apply-Image "/ImageFile:$image" "/Index:$($selected.ImageIndex)" "/ApplyDir:${os}:\" /Compact /CheckIntegrity
     if ($LASTEXITCODE -ne 0) { throw 'DISM image application failed.' }
