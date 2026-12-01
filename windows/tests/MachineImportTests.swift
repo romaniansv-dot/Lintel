@@ -4,6 +4,19 @@ import Foundation
 struct TestFailure: Error { let message: String }
 func check(_ condition: Bool, _ message: String) throws { if !condition { throw TestFailure(message: message) } }
 
+final class ProgressRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var samples: [(Int64, Int64)] = []
+    func record(_ done: Int64, _ total: Int64) {
+        lock.lock(); defer { lock.unlock() }
+        samples.append((done, total))
+    }
+    func snapshot() -> [(Int64, Int64)] {
+        lock.lock(); defer { lock.unlock() }
+        return samples
+    }
+}
+
 @main
 struct MachineImportTests {
     static func main() async throws {
@@ -48,6 +61,34 @@ struct MachineImportTests {
         try check(!FileManager.default.fileExists(atPath: cancelDestination.appendingPathComponent("windows11.img").path), "No cancelled output published")
         let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: cancelDestination.path)) ?? []
         try check(leftovers.isEmpty, "Partial staging output removed")
-        print("PASS: actual Swift importer behavior checks (aliases, no-clobber, move, duplicates, cancellation, cleanup)")
+        // Generate a valid 128 MiB packed image without holding it all in memory.
+        let packed = try file("large.hvsparse", bytes: 0)
+        let packedHandle = try FileHandle(forWritingTo: packed)
+        func writeLE(_ value: UInt64) throws {
+            var little = value.littleEndian
+            try withUnsafeBytes(of: &little) { try packedHandle.write(contentsOf: Data($0)) }
+        }
+        try packedHandle.write(contentsOf: Data("HVSPARSE".utf8))
+        try writeLE(256 * 1024 * 1024)
+        let payload = Data(repeating: 0xA5, count: 1024 * 1024)
+        for index in 0..<128 {
+            try writeLE(UInt64(index) * UInt64(payload.count))
+            try writeLE(UInt64(payload.count))
+            try packedHandle.write(contentsOf: payload)
+        }
+        try writeLE(0); try writeLE(0)
+        try packedHandle.close()
+        let packedDestination = root.appendingPathComponent("packed-machine")
+        let packedImporter = MachineImporter(destination: packedDestination)
+        let recorder = ProgressRecorder()
+        _ = try await packedImporter.importFiles([packed]) { _, done, total in recorder.record(done, total) }
+        let copiedPacked = packedDestination.appendingPathComponent("windows11.hvsparse")
+        try check(FileManager.default.contentsEqual(atPath: packed.path, andPath: copiedPacked.path), "Large packed file copied byte-for-byte and source preserved")
+        let samples = recorder.snapshot()
+        let expectedBytes = Int64(16 + 128 * (16 + 1024 * 1024) + 16)
+        try check(samples.first?.0 ?? 0 > 0, "Progress begins during copy")
+        try check(samples.last?.0 == expectedBytes && samples.last?.1 == expectedBytes, "Progress reaches the actual packed file size")
+        try check(zip(samples, samples.dropFirst()).allSatisfy { $0.0.0 < $0.1.0 }, "Progress increases monotonically")
+        print("PASS: Swift importer behavior including large packed image, no-clobber, cancellation and cleanup")
     }
 }

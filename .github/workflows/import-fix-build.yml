@@ -1,0 +1,53 @@
+name: Import fix iOS test build
+on:
+  push:
+    branches: ['fix-hvsparse-import-memory']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with Xcode
+        id: native
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build-reports
+          exec > >(tee build-reports/native.log) 2>&1
+          trap 'find windows/work/ios_deps_build -name "*.log" -type f -exec sh -c '\''echo "=== $1 ==="; tail -n 70 "$1"'\'' _ {} \; 2>/dev/null || true' ERR
+          uname -m
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          for tool in xcodegen meson ninja pkg-config autoconf automake libtool; do
+            brew list "$tool" >/dev/null 2>&1 || brew install "$tool"
+          done
+          python3 windows/scripts/prepare_download_catalog.py
+          bash windows/scripts/build_ios_deps.sh
+          make ios-lib
+          xcodegen generate --spec windows/ios/project.yml
+          xcodebuild -project windows/ios/Lintel.xcodeproj -scheme Lintel -configuration Release -sdk iphoneos -derivedDataPath windows/build/DerivedData CODE_SIGNING_ALLOWED=NO build
+          mkdir -p windows/build/Payload
+          cp -R windows/build/DerivedData/Build/Products/Release-iphoneos/Lintel.app windows/build/Payload/
+          (cd windows/build && zip -qr Lintel-unsigned.ipa Payload)
+          test -s windows/build/Lintel-unsigned.ipa
+          unzip -t windows/build/Lintel-unsigned.ipa
+          shasum -a 256 windows/build/Lintel-unsigned.ipa | tee build-reports/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Lintel-unsigned-${{ github.run_number }}
+          path: |
+            windows/build/Lintel-unsigned.ipa
+            build-reports/SHA256SUMS
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Lintel-native-build-logs-${{ github.run_number }}
+          path: |
+            build-reports/
+            windows/work/ios_deps_build/*.log
+          if-no-files-found: warn
