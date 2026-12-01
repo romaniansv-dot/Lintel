@@ -48,6 +48,31 @@ struct MachineImportTests {
         try check(!FileManager.default.fileExists(atPath: cancelDestination.appendingPathComponent("windows11.img").path), "No cancelled output published")
         let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: cancelDestination.path)) ?? []
         try check(leftovers.isEmpty, "Partial staging output removed")
-        print("PASS: actual Swift importer behavior checks (aliases, no-clobber, move, duplicates, cancellation, cleanup)")
+        // Exercise an actual packed-format import across many copy buffers.
+        let packed = try file("large.hvsparse", bytes: 0)
+        let writer = try FileHandle(forWritingTo: packed)
+        func writeUInt64(_ value: UInt64) throws {
+            var little = value.littleEndian
+            try withUnsafeBytes(of: &little) { bytes in
+                try writer.write(contentsOf: Data(bytes))
+            }
+        }
+        try writer.write(contentsOf: Data("HVSPARSE".utf8))
+        try writeUInt64(64 * 1024 * 1024)
+        let payload = Data(repeating: 0xA5, count: 1024 * 1024)
+        for index in 0..<32 {
+            try writeUInt64(UInt64(index) * UInt64(payload.count))
+            try writeUInt64(UInt64(payload.count))
+            try writer.write(contentsOf: payload)
+        }
+        try writeUInt64(0); try writeUInt64(0); try writer.close()
+        let packedDestination = root.appendingPathComponent("packed-machine")
+        let packedImporter = MachineImporter(destination: packedDestination)
+        let packedCount = try await packedImporter.importFiles([packed])
+        let outputPath = packedDestination.appendingPathComponent("windows11.hvsparse").path
+        try check(packedCount == 1, "Packed image imported")
+        try check(FileManager.default.fileExists(atPath: packed.path), "Packed source preserved")
+        try check(FileManager.default.contentsEqual(atPath: packed.path, andPath: outputPath), "Packed image copied byte-for-byte")
+        print("PASS: Swift importer checks including large packed image, cancellation and no-clobber")
     }
 }
