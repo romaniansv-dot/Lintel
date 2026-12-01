@@ -113,7 +113,7 @@ exit
     $osPartitions = @(Get-Partition -DiskNumber $diskNumber -PartitionNumber 3 -ErrorAction Stop | Select-Object PartitionNumber,GptType,DriveLetter,AccessPaths,IsHidden,IsOffline)
     if ($efiPartitions.Count -ne 1 -or $osPartitions.Count -ne 1) { throw 'Unexpected virtual disk partition layout. Refusing to apply Windows.' }
     $efiPartition = $efiPartitions[0]; $osPartition = $osPartitions[0]
-    if ([Guid]$efiPartition.GptType -ne [Guid]'c12a7328-f81f-11d2-ba4b-00a0c93ec93b' -or [Guid]$osPartition.GptType -ne [Guid]'ebd0a0a2-b9e5-4433-87c0-68b6b72699c7' -or -not $efiPartition.DriveLetter -or -not $osPartition.DriveLetter -or $efiPartition.DriveLetter -eq $osPartition.DriveLetter) { throw 'Virtual disk partition types or drive letters did not match. Refusing to apply Windows.' }
+    if ([Guid]$efiPartition.GptType -ne [Guid]'c12a7328-f81f-11d2-ba4b-00a0c93ec93b' -or [Guid]$osPartition.GptType -ne [Guid]'ebd0a0a2-b9e5-4433-87c0-68b6b72699c7' -or -not $efiPartition.DriveLetter -or -not $osPartition.DriveLetter -or $efiPartition.DriveLetter -eq $osPartition.DriveLetter) { throw ('Partition mismatch EFI={0}/{1} OS={2}/{3}' -f $efiPartition.GptType, [int][char]$efiPartition.DriveLetter, $osPartition.GptType, [int][char]$osPartition.DriveLetter) }
     $esp = [string]$efiPartition.DriveLetter; $os = [string]$osPartition.DriveLetter
     Write-Host ('Temporary virtual disk letters: EFI ' + $esp + ':, Windows ' + $os + ':')
     & dism.exe /Apply-Image "/ImageFile:$image" "/Index:$($selected.ImageIndex)" "/ApplyDir:${os}:\" /Compact /CheckIntegrity
