@@ -1,0 +1,73 @@
+name: Private Windows ISO conversion engine
+on:
+  workflow_call:
+    inputs:
+      windows_iso_url:
+        type: string
+        required: false
+      iso_release_tag:
+        type: string
+        required: false
+      windows_iso_sha256:
+        type: string
+        required: true
+permissions:
+  contents: write
+jobs:
+  prepare:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Require private repository
+        shell: pwsh
+        env:
+          PRIVATE_REPOSITORY: ${{ github.event.repository.private }}
+        run: |
+          if ($env:PRIVATE_REPOSITORY -ne 'true') { throw 'ISO conversion requires a private repository. No Windows media may be published here.' }
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Reconstruct and verify private uploaded ISO
+        if: ${{ inputs.iso_release_tag != '' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISO_RELEASE_TAG: ${{ inputs.iso_release_tag }}
+          ISO_SHA256: ${{ inputs.windows_iso_sha256 }}
+        run: |
+          python windows/scripts/iso_relay.py receive $env:ISO_RELEASE_TAG (Join-Path $env:RUNNER_TEMP 'lintel-upload.iso') --sha256 $env:ISO_SHA256
+          if ($LASTEXITCODE -ne 0) { throw 'Private ISO verification failed.' }
+      - name: Apply ARM64 Windows and prepare UEFI disk
+        shell: pwsh
+        env:
+          ISO_RELEASE_TAG: ${{ inputs.iso_release_tag }}
+          WINDOWS_ISO_URL: ${{ inputs.windows_iso_url }}
+          WINDOWS_ISO_SHA256: ${{ inputs.windows_iso_sha256 }}
+        run: |
+          if ($env:ISO_RELEASE_TAG) {
+            & ./windows/scripts/prepare_windows_cloud.ps1 -IsoPath (Join-Path $env:RUNNER_TEMP 'lintel-upload.iso') -IsoSHA256 $env:WINDOWS_ISO_SHA256
+          } else {
+            & ./windows/scripts/prepare_windows_cloud.ps1 -IsoUrl $env:WINDOWS_ISO_URL -IsoSHA256 $env:WINDOWS_ISO_SHA256
+          }
+      - name: Publish disk parts for automatic device import
+        if: ${{ inputs.iso_release_tag != '' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISO_RELEASE_TAG: ${{ inputs.iso_release_tag }}
+        run: |
+          python windows/scripts/iso_relay.py publish $env:ISO_RELEASE_TAG windows/build/cloud-disk/windows11.hvsparse
+          if ($LASTEXITCODE -ne 0) { throw 'Disk publishing failed.' }
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.iso_release_tag == '' }}
+        with:
+          name: Lintel-Windows-disk-${{ github.run_id }}
+          path: windows/build/cloud-disk/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - name: Remove temporary local ISO
+        if: always()
+        shell: pwsh
+        run: Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'lintel-upload.iso') -Force -ErrorAction SilentlyContinue

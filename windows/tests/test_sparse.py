@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Compile the real C transport and test it without Apple SDKs or guest images."""
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+class SparseTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.build = tempfile.TemporaryDirectory()
+        cls.exe = Path(cls.build.name) / 'hvsparse'
+        compiler = os.environ.get('CC', shutil.which('cc') or 'gcc')
+        subprocess.run([compiler, '-D_GNU_SOURCE', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                        '-O2', '-I'+str(ROOT/'host'), str(ROOT/'host/hvsparse.c'),
+                        str(ROOT/'tools/hvsparse_main.c'), '-o', str(cls.exe)], check=True)
+    @classmethod
+    def tearDownClass(cls):
+        cls.build.cleanup()
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+    def run_tool(self, op, source, destination, ok=True):
+        p = subprocess.run([str(self.exe), op, str(source), str(destination)], capture_output=True, timeout=10)
+        self.assertEqual(p.returncode == 0, ok, p.stderr.decode())
+    def unpack_data(self, data, ok=False):
+        source, dest = self.root/'packed', self.root/'raw'
+        source.write_bytes(data)
+        self.run_tool('unpack', source, dest, ok)
+        if not ok: self.assertFalse(dest.exists(), 'Failed output must be removed')
+        return dest
+    def header(self, size=1024): return b'HVSPARSE'+struct.pack('<Q', size)
+    def record(self, offset, data): return struct.pack('<QQ', offset, len(data))+data
+    def test_round_trip_sparse(self):
+        src, packed, dst = [self.root/n for n in ('source', 'packed', 'restored')]
+        with src.open('wb') as f:
+            f.truncate(17*1024*1024)
+            f.seek(17); f.write(b'Windows ARM64')
+            f.seek(16*1024*1024+53); f.write(bytes(range(256)))
+        self.run_tool('pack', src, packed)
+        self.run_tool('unpack', packed, dst)
+        self.assertEqual(src.read_bytes(), dst.read_bytes())
+        self.assertLess(packed.stat().st_size, src.stat().st_size)
+    def test_all_holes(self):
+        src, packed, dst = [self.root/n for n in ('source', 'packed', 'restored')]
+        with src.open('wb') as f: f.truncate(1024*1024)
+        self.run_tool('pack', src, packed)
+        self.run_tool('unpack', packed, dst)
+        self.assertEqual(dst.read_bytes(), bytes(1024*1024))
+        self.assertEqual(packed.stat().st_size, 32)
+    def test_legacy_little_endian_record(self):
+        raw = self.unpack_data(self.header(64)+self.record(8,b'abc')+bytes(16), True)
+        self.assertEqual(raw.read_bytes(), bytes(8)+b'abc'+bytes(53))
+    def test_existing_pack_destination(self):
+        a,b=self.root/'a',self.root/'b'; a.write_bytes(b'input'); b.write_bytes(b'keep')
+        self.run_tool('pack',a,b,False); self.assertEqual(b.read_bytes(),b'keep')
+    def test_existing_unpack_destination(self):
+        a,b=self.root/'a',self.root/'b'; a.write_bytes(self.header()+bytes(16)); b.write_bytes(b'keep')
+        self.run_tool('unpack',a,b,False); self.assertEqual(b.read_bytes(),b'keep')
+    def test_same_path(self):
+        a=self.root/'a'; a.write_bytes(b'keep'); self.run_tool('pack',a,a,False); self.assertEqual(a.read_bytes(),b'keep')
+    def test_symlink_destination(self):
+        a,b,c=[self.root/n for n in ('a','b','c')]; a.write_bytes(b'data'); c.write_bytes(b'keep'); b.symlink_to(c)
+        self.run_tool('pack',a,b,False); self.assertEqual(c.read_bytes(),b'keep')
+    def test_symlink_source(self):
+        a,b,c=[self.root/n for n in ('a','b','c')]; a.write_bytes(b'data'); b.symlink_to(a)
+        self.run_tool('pack',b,c,False); self.assertFalse(c.exists())
+    def test_missing_source_no_output(self):
+        dst=self.root/'out'; self.run_tool('pack',self.root/'missing',dst,False); self.assertFalse(dst.exists())
+    def test_empty_source(self):
+        a=self.root/'a'; a.touch(); self.run_tool('pack',a,self.root/'b',False); self.assertFalse((self.root/'b').exists())
+    def test_bad_magic(self): self.unpack_data(b'NOTIMAGE'+bytes(24))
+    def test_truncated_header(self): self.unpack_data(b'HVSPARSE')
+    def test_zero_size(self): self.unpack_data(self.header(0)+bytes(16))
+    def test_size_limit(self): self.unpack_data(self.header((512<<30)+1)+bytes(16))
+    def test_truncated_record(self): self.unpack_data(self.header()+bytes(8))
+    def test_truncated_payload(self): self.unpack_data(self.header()+struct.pack('<QQ',0,4)+b'x')
+    def test_offset_overflow(self): self.unpack_data(self.header()+self.record((1<<64)-2,b'abcd')+bytes(16))
+    def test_out_of_bounds(self): self.unpack_data(self.header()+self.record(1023,b'ab')+bytes(16))
+    def test_oversized_chunk(self): self.unpack_data(self.header(16<<20)+struct.pack('<QQ',0,(8<<20)+1))
+    def test_overlapping_records(self): self.unpack_data(self.header()+self.record(2,b'abc')+self.record(3,b'd')+bytes(16))
+    def test_out_of_order_records(self): self.unpack_data(self.header()+self.record(8,b'a')+self.record(0,b'b')+bytes(16))
+    def test_bad_terminator(self): self.unpack_data(self.header()+struct.pack('<QQ',1,0))
+    def test_trailing_garbage(self): self.unpack_data(self.header()+bytes(16)+b'x')
+    def test_no_terminator(self): self.unpack_data(self.header()+self.record(0,b'x'))
+
+if __name__ == '__main__': unittest.main(verbosity=2)

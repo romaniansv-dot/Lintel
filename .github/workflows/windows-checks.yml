@@ -1,0 +1,60 @@
+name: Lintel Windows checks
+on:
+  pull_request:
+    paths: ['windows/**', 'Makefile', '.github/workflows/**']
+  push:
+    branches: ['main']
+  workflow_dispatch:
+concurrency:
+  group: lintel-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m pip install PyYAML
+      - run: sudo apt-get update -qq && sudo apt-get install -y libbz2-dev
+      - run: make test
+  swift-parse:
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse all Swift sources
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          find windows/ios/Sources -name '*.swift' -print0 | while IFS= read -r -d '' file; do
+            xcrun swiftc -frontend -parse -target arm64-apple-ios17.0 -sdk "$SDK" "$file"
+          done
+      - name: Run actual native importer and ISO file behavior tests
+        run: |
+          set -euo pipefail
+          xcrun swiftc -swift-version 5 -parse-as-library windows/ios/Sources/MachineFiles.swift windows/tests/MachineImportTests.swift -o "$RUNNER_TEMP/import-tests"
+          "$RUNNER_TEMP/import-tests"
+          xcrun swiftc -swift-version 5 -parse-as-library windows/ios/Sources/ISOFileWork.swift windows/tests/ISOFileTests.swift -o "$RUNNER_TEMP/iso-tests"
+          "$RUNNER_TEMP/iso-tests"
+      - name: Verify Xcode generation
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen generate --spec windows/ios/project.yml
+  windows-preparation-syntax:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse PowerShell without executing disk operations
+        shell: pwsh
+        run: |
+          $tokens = $null; $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $pwd 'windows/scripts/prepare_windows_cloud.ps1'), [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) { $errors | Format-List; throw 'PowerShell syntax errors' }
+          Write-Host 'Parsed only. No Windows media downloaded or applied.'

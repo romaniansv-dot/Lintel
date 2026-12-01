@@ -1,0 +1,7 @@
+Generated/
+Resources/
+Assets.xcassets/
+build/
+*.xcodeproj/
+Generated-Info.plist
+build-icon.swift

@@ -1,0 +1,71 @@
+name: Build standalone Windows Converter IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: ['remake/windows-first']
+    paths: ['converter/**', '.github/workflows/build-converter.yml']
+permissions:
+  contents: write
+concurrency:
+  group: windows-converter-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  converter:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test actual shared file algorithms
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc -parse-as-library windows/ios/Sources/ISOFileWork.swift windows/tests/ISOFileTests.swift -o /tmp/iso-file-tests
+          /tmp/iso-file-tests
+          swiftc -parse-as-library windows/ios/Sources/MachineFiles.swift windows/tests/MachineImportTests.swift -o /tmp/machine-import-tests
+          /tmp/machine-import-tests
+      - name: Prepare, compile and validate unsigned iOS application
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p converter/build
+          exec > >(tee converter/build/native.log) 2>&1
+          xcodebuild -version
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          python3 windows/scripts/prepare_download_catalog.py
+          python3 converter/scripts/prepare.py
+          python3 converter/scripts/icon.py
+          xcodegen generate --spec converter/project.yml
+          xcodebuild -project converter/WindowsConverter.xcodeproj -scheme WindowsConverter -configuration Release -sdk iphoneos -derivedDataPath converter/build/DerivedData CODE_SIGNING_ALLOWED=NO build
+          APP=converter/build/DerivedData/Build/Products/Release-iphoneos/WindowsConverter.app
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          test -s "$APP/WindowsConverter"
+          lipo -info "$APP/WindowsConverter"
+          mkdir -p converter/build/Payload
+          cp -R "$APP" converter/build/Payload/
+          (cd converter/build && zip -q -9 -r WindowsConverter-unsigned.ipa Payload)
+          unzip -t converter/build/WindowsConverter-unsigned.ipa
+          (cd converter/build && shasum -a 256 WindowsConverter-unsigned.ipa > SHA256SUMS)
+          cat converter/build/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: WindowsConverter-unsigned-${{ github.run_number }}
+          path: |
+            converter/build/WindowsConverter-unsigned.ipa
+            converter/build/SHA256SUMS
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: WindowsConverter-build-logs-${{ github.run_number }}
+          path: converter/build/native.log
+          if-no-files-found: warn
+      - name: Publish direct unsigned IPA download
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="converter-v0.1.0-build${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Windows Converter 0.1 - cloud-backed unsigned IPA" --prerelease --latest=false --notes "Standalone iPad/iPhone converter client. IMPORTANT: requires your private GitHub Windows conversion backend and token; NOT on-device/offline ISO provisioning. No JIT needed by this app. ARM64 Windows media and your license required. Native build and executable file tests passed; actual Windows provisioning, physical-device UI and boot are unverified. Sign/sideload the IPA yourself. Source: ${GITHUB_SHA}. Only the app and checksum are distributed, not Windows media." converter/build/WindowsConverter-unsigned.ipa converter/build/SHA256SUMS

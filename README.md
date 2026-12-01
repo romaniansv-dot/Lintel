@@ -1,99 +1,95 @@
-<p align="center">
-  <img src="docs/icon.png" width="120" height="120" alt="Henge">
-</p>
+# Lintel
 
-<h1 align="center">Henge</h1>
+**An experimental Windows ARM64 workspace for iPhone and iPad.**
 
-<p align="center">macOS on your iPhone and iPad.</p>
+This Windows-first rebuild uses [WindowsiOS](https://github.com/ammaarreshi/WindowsiOS) as its runtime foundation, with a new Lintel setup and session flow. It preserves attribution to WindowsiOS, [Henge](https://github.com/Leviidev/Henge), [Husk](https://github.com/Leviidev/Husk), and their contributors.
 
-<p align="center">
-  <a href="#install">Install</a>
-  ·
-  <a href="docs/architecture.md">How it works</a>
-  ·
-  <a href="https://itslevii.dev">Website</a>
-  ·
-  <a href="https://github.com/Leviidev/Henge/releases">Releases</a>
-</p>
+> **Development status:** source migration, not a verified release. The full ARM64 iOS app and native dependencies **compiled and linked successfully with Xcode 26.6 on GitHub Actions**, and an unsigned IPA was packaged and ZIP-validated. [Download build artifacts](https://github.com/romaniansv-dot/Lintel/actions/runs/46485390296). Physical-device installation, native visual QA, JIT execution, and Windows boot remain unverified. No performance claims are provided.
 
-<p align="center">
-  <a href="https://github.com/Leviidev/Henge/releases"><img src="https://img.shields.io/github/downloads/Leviidev/Henge/total?style=flat-square&color=2E6BFF&labelColor=111111" alt="Downloads"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/Leviidev/Henge?style=flat-square&color=2E6BFF&labelColor=111111" alt="GPL-2.0-or-later"></a>
-</p>
+## What's different
 
-Download macOS, install it on the device, and use it.
+- **Windows is the default build.** The isolated `windows/` tree contains the ARM64 translator/MMU, UEFI/ACPI platform, NVMe, USB HID, audio, networking, and Metal presentation adapted from WindowsiOS.
+- **A real setup flow.** Import your prepared ARM64 firmware, NVRAM, and disk; inspect readiness before starting. An ISO alone is not a prepared machine.
+- **Explicit session controls.** No guest boot on app activation. CPU and memory settings are passed to the engine; the iOS engine supports up to four vCPUs.
+- **Portable layouts.** Touch/trackpad, keyboard controls, and an optional large-screen laptop deck. No dependency on a speculative hinge API or a particular foldable device.
+- **Data preservation.** Imports refuse replacements. Existing raw disks take priority over packed images. Unpacking uses a temporary file and no-clobber publication; the packed source remains available.
+- **Opt-in guest access.** Microphone and Safari handoff default off. Browser requests need confirmation; loopback forwarding is gated by the handoff setting. Automatic guest screenshots are disabled.
+- **Your signing, not someone else's.** No upstream developer team, provisioning profile, bundle identifier, or device UDID is selected for you.
 
-- **Own emulator** — iOS gives apps no hypervisor, so Henge runs the Mac's arm64 code through its own JIT, with its own MMU and devices. It doesn't use QEMU or Virtualization.framework.
-- **Installs on the device** — Henge downloads Apple's restore image and restores it the way a Mac does. No Mac needed, and nothing is decrypted or patched.
-- **Graphics** — macOS draws through a virtual GPU, and Henge replays its commands with Metal. Safari and Electron apps like Discord draw on it.
-- **Touch** — The screen is a Magic Trackpad 2: two fingers to scroll, and the Mac's own gestures work on it — three-finger swipes for Spaces and Mission Control and more. The volume buttons are its buttons: up clicks, down right-clicks, hold to drag. Esc, Tab, Control, Option and Command sit above the keyboard.
-- **Keyboard and mouse** — On iPad, a Magic Keyboard or a Bluetooth keyboard and mouse drive the Mac directly.
-- **External display** — During a Mac session, connect a display with a video-capable USB-C cable or a USB-C/HDMI dock. The mode activates automatically: the monitor shows the Mac, while the iPhone or iPad keeps its trackpad and keyboard controls. Disconnect to return the image to the device. The existing guest resolution is preserved. On iOS 17–26 the same happens through an older iOS route, not yet tried on hardware; outside a Mac session the display mirrors the device. USB-C video is user-confirmed on an iPhone 17 Pro running iOS 27 (development build 0.1/2).
-- **Sharing** — Copy and paste between macOS and the device, and a shared folder that shows up in Files and on the Mac.
-- **Fits the screen** — On iPad, a new Mac gets a screen the shape of the iPad's, so there are no black bars.
+## Quick start for developers
 
-On an iPhone 17 Pro, macOS reaches the lock screen in about 15 seconds. Discord installs, opens in about 15 seconds, logs in and sends messages.
+### Portable checks (Linux or macOS)
 
-## Install
+Requires Python 3, a C compiler, and PyYAML:
 
-Sideload `Henge.ipa` from [Releases](https://github.com/Leviidev/Henge/releases) with SideStore or AltStore, or install `Henge.tipa` with TrollStore or TrollStore Lite. To get updates in SideStore or AltStore, add Henge's source, `https://raw.githubusercontent.com/Leviidev/Henge/main/repo.json`, or `https://itslevii.dev/repo.json` for all of Leviidev's apps. iOS or iPadOS 17 or later, on an A14 or M1 chip or newer. So far it's tested only on an iPhone 17 Pro: iPad support is new and hasn't run on a real iPad yet.
-
-- **JIT** is required: StikDebug, TrollStore (which stops at iOS 17.0), TrollStore Lite (which needs a jailbreak), a jailbreak on its own, or the StikJIT helper built into Henge (iOS 26 or later).
-- **Storage:** about 43 GB free for macOS Sequoia. That's 17 GB for the download, which you can delete afterwards, and 26 GB for the Mac.
-- **Memory:** a Mac gets 4, 6 or 8 GB. Sign Henge with the increased memory limit entitlement if your certificate has it.
-
-Then open the Install tab, pick macOS Sequoia 15.6.1, and keep Henge open with the device plugged in. Tahoe 26.6.2 and macOS 27.2 are offered too: both install and run on an iPhone 17 Pro, though Tahoe's first setup is slow and macOS 27 is the slowest (Safari's pages may stay blank on it). Sonoma 14.6.1 and Ventura 13.6 are smaller downloads (14.1 and 12.3 GB) for devices short on storage: they install, set up, and run Safari (both tested on an iPhone 17 Pro). Monterey isn't offered yet: it installs, but its desktop never appears.
-
-## Sharing with the Mac
-
-Do this once for each Mac: open Terminal on the Mac, then in Henge open Details and tap **Type the Set Up Command**. Press Return on the Mac, and choose Allow when macOS asks about `henge-agent` and local networks. It needs the Mac's keyboard layout to be U.S.
-
-Then a Henge folder in the Mac's home folder is the same folder as Files › Henge › Shared. What you copy on the Mac is copied on the device too, and the paste button pastes from the device into the Mac.
-
-## Known limits
-
-- Signing in to an Apple Account inside macOS fails with a verification error.
-- Graphics are tested on macOS's own apps, Chrome, Firefox, VS Code and Discord. Other apps may draw wrongly.
-- On macOS Sonoma, switching to a dynamic wallpaper (such as Sonoma) can stop the screen updating; opening any app brings it back. On Ventura, the Calendar icon in the Dock is missing its date.
-- For the first few minutes after you log in, macOS is busy starting up in the background, so apps open more slowly.
-- Only one Mac can start per launch. Quit Henge and open it again to start another, and to start one again after restarting or shutting down macOS.
-- iPadOS keeps some keyboard shortcuts for itself, such as Command-Tab.
-- It's emulation, so it runs slower than a real Mac.
-
-## Screenshots
-
-<table>
-  <tr>
-    <td align="center" colspan="3"><img src="Screenshots/ipad.jpg" alt="Discord on an iPad"><br><sub>iPad</sub></td>
-  </tr>
-  <tr>
-    <td align="center" width="33%"><img src="Screenshots/macs.png" alt="Macs"><br><sub>Macs</sub></td>
-    <td align="center" width="33%"><img src="Screenshots/trackpad.png" alt="Trackpad"><br><sub>Trackpad</sub></td>
-    <td align="center" width="33%"><img src="Screenshots/install.png" alt="Install macOS"><br><sub>Install macOS</sub></td>
-  </tr>
-</table>
-
-<sub>Captured on a Mac: the app's own screens with sample data, at iPad and iPhone sizes, showing a frame from Henge's renderer.</sub>
-
-## Building
-
-To use Henge, install the [latest release](https://github.com/Leviidev/Henge/releases). Every change lands on `main` as it's made, so `main` can be unfinished between releases.
-
-On a Mac with Xcode 27 or later and `xcodegen`. Henge takes StikJIT, on-device pairing, libslirp and glib from a built [Husk](https://github.com/Leviidev/Husk) checkout at `~/Documents/Coding/Husk` (set `HUSK` to use another path):
-
-```bash
-ios/scripts/fetch_deps.sh
-tools/build_ios_restore.sh
-make ios-lib
-ios/scripts/package_ipa.sh
+```sh
+python3 -m pip install PyYAML
+make test
 ```
 
-That produces `~/Desktop/Henge.ipa`, and `package_ipa.sh --trollstore` writes `Henge.tipa`.
+This compiles the actual C sparse-image tool and bounded firmware decompressor, runs 42 regression tests, and checks source/configuration invariants. It does **not** test ARM64 JIT execution, Windows boot, Swift type checking, or UIKit layout.
 
-`make` builds the engine for the Mac, `build/hengevm`, and `make test` runs its tests.
+### Apple Silicon Mac
 
-## Licence
+```sh
+brew install xcodegen meson ninja pkg-config autoconf automake libtool libslirp wimlib qemu
+# Windows host runner and ARM64 JIT/MMU tests:
+make all
+make test-core
 
-GPL-2.0-or-later. Henge compiles in usbmuxd (GPLv2 or GPLv3) and code from Husk (GPL-2.0-or-later), so the shipped binary is a combined GPL work. It cannot go on the App Store. See [docs/licensing.md](docs/licensing.md).
+# iOS dependency build and engine archive:
+bash windows/scripts/build_ios_deps.sh
+make ios-lib
+xcodegen generate --spec windows/ios/project.yml
+open windows/ios/Lintel.xcodeproj
+```
 
-macOS and the Mac's boot ROM are Apple's and aren't part of Henge. Henge downloads both from Apple when you install.
+Select the **Lintel** scheme, your own signing team and a unique bundle identifier, and build for a physical device. The deployment target is iOS 17+, but an available, compatible JIT mechanism and enough process memory are additional requirements—not guaranteed by the deployment target. Dependency cross-compilation and full linking passed in the linked GitHub Xcode build; physical-device validation is still required.
+
+The **Build Lintel Windows IPA (experimental)** workflow runs on Windows-source changes to the remake branch and can also be launched manually. Its full Xcode build has passed and produced an unsigned IPA artifact; it does not publish a release. The IPA must be signed before installation. Intel macOS runners avoid the currently constrained ARM runner queue; they cross-compile the app for ARM64 iOS.
+
+## Prepare and import a machine
+
+See [the Windows guide](docs/WINDOWS.md). The app expects:
+
+```text
+Documents/Machines/Win11/
+  code.fd              # ARM64 EDK2 firmware
+  vars.fd              # persistent writable UEFI variables
+  windows11.img        # raw, provisioned Windows ARM64 disk
+  # OR windows11.hvsparse
+```
+
+Use your own licensed Windows media. Windows, firmware, drivers, pairing files, signing credentials, and disk images are **not bundled**. This is an on-device emulator, not a remote desktop client or a browser simulation.
+
+## Important limitations
+
+- One native VM creation/session per app launch. After shutdown, force-stop, or failed native creation, close and reopen Lintel. Safe runtime reinitialization is not implemented.
+- No in-app ISO installation, guest snapshots, multiple-machine library, automatic updates, or claimed external-display support in this Windows build.
+- Audio, guest networking, hardware keyboard/mouse, Safari OAuth, and desktop rendering are inherited experimental implementations and need device testing.
+- iOS may suspend or terminate a background VM. Shut Windows down before closing Lintel; a disk flush is not a VM snapshot and cannot guarantee crash recovery.
+- The emulated platform lacks a TPM/Secure Boot implementation. The optional provisioning helper bypasses Windows hardware checks and disables automatic device encryption; review the security trade-offs in the guide.
+- `Documents/Shared` is intentionally visible to the guest over its host transport. Do not put unrelated private documents there. The emulator has not received a security isolation audit.
+
+## Repository structure
+
+| Path | Role |
+| --- | --- |
+| `windows/` | Active Windows runtime, SwiftUI app, build/provisioning scripts, tests |
+| `docs/WINDOWS.md` | Build, import, JIT, and troubleshooting guide |
+| `docs/MIGRATION.md` | Kept/replaced/excluded components and remaining validation |
+| `docs/windows-upstream.json` | Pinned upstream commit and original import hashes |
+| Root `core/`, `devices/`, `host/`, `ios/`, `third_party/`, `tl/` | Preserved legacy Henge/macOS implementation; **not linked into the Windows app** |
+
+The retained legacy code is deliberately not intermingled with WindowsiOS's incompatible MMU/device variants. The previous working tree is also available at commit `9ed5290b6e453c0d610134cb9a9b696d5ef8b9da`. Old macOS-specific documentation describes that legacy implementation, not the active Windows build.
+
+## License and credits
+
+GPL-2.0-or-later. See [LICENSE](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md), and [the migration record](docs/MIGRATION.md). Upstream copyright notices are preserved. Microsoft Windows is separately licensed; no Microsoft or Apple affiliation is implied.
+
+
+## Downloads and JIT setup
+
+Home now includes **Downloads & JIT setup**: confirm downloads of missing, pinned/checksum-verified QEMU ARM64 firmware, get Microsoft's Windows ARM64 installer and provisioning instructions, or download your own prepared `.img`/`.hvsparse` disk by HTTPS URL plus SHA-256. Windows installation media is not a ready-to-run disk. App libraries are linked into the IPA; iOS users do not install build dependencies.
+
+**JIT acceleration** checks installed signing entitlements, offers the documented StikDebug handoff or external-debugger method, verifies native generated-code execution, and gates Start until JIT is actually live. It does not bypass iOS permissions or guarantee guest performance. See [Downloads and JIT](docs/DOWNLOADS-AND-JIT.md) for requirements and validation boundaries.

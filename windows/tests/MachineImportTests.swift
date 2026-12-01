@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+import Foundation
+
+struct TestFailure: Error { let message: String }
+func check(_ condition: Bool, _ message: String) throws { if !condition { throw TestFailure(message: message) } }
+
+@main
+struct MachineImportTests {
+    static func main() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func file(_ name: String, bytes: UInt64) throws -> URL {
+            let url = root.appendingPathComponent(name)
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            let h = try FileHandle(forWritingTo: url); try h.truncate(atOffset: bytes);try h.close();return url
+        }
+        let destination = root.appendingPathComponent("machine", isDirectory: true)
+        let importer = MachineImporter(destination: destination)
+        try check(MachineImporter.destinationName(for: URL(fileURLWithPath: "/anything/My PC.IMG")) == "windows11.img", "Normalize IMG filename")
+        try check(MachineImporter.destinationName(for: URL(fileURLWithPath: "/anything/test.hvsparse")) == "windows11.hvsparse", "Normalize packed filename")
+        try check(MachineImporter.destinationName(for: URL(fileURLWithPath: "/anything/edk2-arm-vars.fd")) == "vars.fd", "Recognize firmware alias")
+        try check(MachineImporter.destinationName(for: URL(fileURLWithPath: "/anything/Windows.iso")) == nil, "Do not rename ISO into a Windows disk")
+        let disk = try file("My PC.IMG", bytes: 67108864)
+        let count = try await importer.importFiles([disk])
+        try check(count == 1 && FileManager.default.fileExists(atPath: destination.appendingPathComponent("windows11.img").path), "Import into canonical filename")
+        try check(FileManager.default.fileExists(atPath: disk.path), "Preserve original import")
+        do { _ = try await importer.importFiles([disk]); throw TestFailure(message: "Existing disk replaced") }
+        catch is MachineImporter.ImportError { }
+        let firmware = try file("edk2-aarch64-code.fd", bytes: 1048576)
+        _ = try await importer.importFiles([firmware], moveFiles: true)
+        try check(!FileManager.default.fileExists(atPath: firmware.path), "Move internal staged download without a second copy")
+        try check(FileManager.default.fileExists(atPath: destination.appendingPathComponent("code.fd").path), "Install firmware alias")
+        let duplicateA = try file("first.img", bytes: 67108864)
+        let duplicateB = try file("second.img", bytes: 67108864)
+        let duplicateImporter = MachineImporter(destination: root.appendingPathComponent("duplicates"))
+        do { _ = try await duplicateImporter.importFiles([duplicateA, duplicateB]); throw TestFailure(message: "Duplicate normalized names accepted") }
+        catch is MachineImporter.ImportError { }
+        let cancelDestination = root.appendingPathComponent("cancelled")
+        let cancelledImporter = MachineImporter(destination: cancelDestination)
+        let task = Task {
+            try await cancelledImporter.importFiles([duplicateA]) { _, _, _ in
+                withUnsafeCurrentTask { current in current?.cancel() }
+            }
+        }
+        do { _ = try await task.value; throw TestFailure(message: "Cancellation was ignored") }
+        catch is CancellationError { }
+        try check(!FileManager.default.fileExists(atPath: cancelDestination.appendingPathComponent("windows11.img").path), "No cancelled output published")
+        let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: cancelDestination.path)) ?? []
+        try check(leftovers.isEmpty, "Partial staging output removed")
+        print("PASS: actual Swift importer behavior checks (aliases, no-clobber, move, duplicates, cancellation, cleanup)")
+    }
+}
