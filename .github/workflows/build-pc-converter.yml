@@ -119,8 +119,19 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      statuses: write
     steps:
       - uses: actions/checkout@v4
       - name: Test production partition setup on disposable VHDX
         shell: powershell
         run: ./pc-converter/test_vhd.ps1
+      - name: Report disposable VHD test result
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const file = path.join(process.env.RUNNER_TEMP, 'lintel-vhd-result.txt');
+            const message = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').trim().slice(0, 140) : 'Fixture could not start';
+            await github.rest.repos.createCommitStatus({...context.repo, sha: context.payload.pull_request?.head.sha || context.sha, state: message.startsWith('PASS:') ? 'success' : 'failure', context: 'lintel-vhd-detail', description: message, target_url: `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`});

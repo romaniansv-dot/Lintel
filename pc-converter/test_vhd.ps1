@@ -13,6 +13,10 @@ try {
     $block = [scriptblock]::Create($source.Substring($first, $last - $first))
     & $block
     Write-Host 'PASS: production virtual disk setup and partition verification.'
+    'PASS: disposable VHD fixture' | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'lintel-vhd-result.txt') -Encoding UTF8
+} catch {
+    ('FAIL: ' + $_.Exception.Message) | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'lintel-vhd-result.txt') -Encoding UTF8
+    throw
 } finally {
     if (Test-Path -LiteralPath $vhd) {
         $state = Get-DiskImage -ImagePath $vhd -ErrorAction Stop
