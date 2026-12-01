@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+# Modified 2026-12-01: safer disk targeting and cleanup.
 # Offline ARM64 provisioning. Does not boot Windows or activate it.
 param([Parameter(ParameterSetName='Download',Mandatory=$true)][string]$IsoUrl,
       [Parameter(ParameterSetName='Local',Mandatory=$true)][string]$IsoPath,
@@ -55,6 +56,7 @@ try {
     }
     }
     if ((Get-FileHash $iso -Algorithm SHA256).Hash -ne $IsoSHA256.ToUpperInvariant()) { throw 'ISO checksum mismatch.' }
+    if ((Get-DiskImage -ImagePath $iso -ErrorAction Stop).Attached) { throw 'ISO is already mounted. Unmount it before conversion; existing mounts will not be changed.' }
     Mount-DiskImage -ImagePath $iso -StorageType ISO -Access ReadOnly | Out-Null
     $isoMounted = $true
     $media = (Get-DiskImage -ImagePath $iso | Get-Volume).DriveLetter
@@ -73,11 +75,26 @@ try {
     $letters = @('Z','Y','X','W','V','U','T','S','R','Q') | Where-Object { $used -notcontains $_ }
     if ($letters.Count -lt 2) { throw 'No free drive letters for temporary virtual disk.' }
     $esp = $letters[0]; $os = $letters[1]
-    # All destructive diskpart commands target this newly-created VHDX, never a physical host disk.
-    $commands = @"
+    # diskpart scripts use ASCII; refuse paths that would be silently corrupted.
+    if ($vhd -match '[^\x20-\x7E]') { throw 'Working path contains non-ASCII characters. Choose an ASCII-only working folder for diskpart.' }
+    # Create and attach first. Do not issue any format command until Storage
+    # confirms that this exact backing file maps to one non-system 64 GiB disk.
+    $attachCommands = @"
 create vdisk file="$vhd" maximum=65536 type=expandable
 select vdisk file="$vhd"
 attach vdisk
+exit
+"@
+    $commandPath = Join-Path $root 'attach-virtual-disk.txt'
+    $attachCommands | Set-Content -LiteralPath $commandPath -Encoding ascii
+    $diskCreated = $true
+    & diskpart.exe /s $commandPath
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create and attach the isolated virtual disk.' }
+    $disks = @(Get-DiskImage -ImagePath $vhd -ErrorAction Stop | Get-Disk -ErrorAction Stop)
+    if ($disks.Count -ne 1 -or $disks[0].IsBoot -or $disks[0].IsSystem -or $disks[0].Size -ne 64GB -or $disks[0].PartitionStyle -ne 'RAW') { throw 'Refusing to partition an unexpected disk.' }
+    $diskNumber = [int]$disks[0].Number
+    $commands = @"
+select disk $diskNumber
 convert gpt
 create partition efi size=260
 format quick fs=fat32 label="LINTEL_EFI"
@@ -88,11 +105,12 @@ format quick fs=ntfs label="LintelWindows"
 assign letter=$os
 exit
 "@
-    $commandPath = Join-Path $root 'create-virtual-disk.txt'
-    $commands | Set-Content $commandPath -Encoding ascii
-    $diskCreated = $true
+    $commandPath = Join-Path $root 'format-virtual-disk.txt'
+    $commands | Set-Content -LiteralPath $commandPath -Encoding ascii
     & diskpart.exe /s $commandPath
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path "${os}:\") -or -not (Test-Path "${esp}:\")) { throw 'Could not create and format the isolated virtual disk.' }
+    if ($LASTEXITCODE -ne 0) { throw 'Could not partition the isolated virtual disk.' }
+    $partitions = @(Get-Partition -DiskNumber $diskNumber -ErrorAction Stop)
+    if (@($partitions | Where-Object DriveLetter -eq $os).Count -ne 1 -or @($partitions | Where-Object DriveLetter -eq $esp).Count -ne 1) { throw 'Virtual disk drive letters did not match. Refusing to apply Windows.' }
     & dism.exe /Apply-Image "/ImageFile:$image" "/Index:$($selected.ImageIndex)" "/ApplyDir:${os}:\" /Compact /CheckIntegrity
     if ($LASTEXITCODE -ne 0) { throw 'DISM image application failed.' }
     & "$env:windir\System32\bcdboot.exe" "${os}:\Windows" /s "${esp}:" /f UEFI
@@ -107,7 +125,7 @@ exit
     $isoMounted = $false
     if ($ownsISO) { Remove-Item -LiteralPath $iso }
     $disk = Get-DiskImage -ImagePath $vhd | Get-Disk
-    if (-not $disk -or $disk.IsBoot -or $disk.IsSystem -or $disk.Size -ne 64GB) { throw 'Refusing to operate on an unexpected virtual disk.' }
+    if (@($disk).Count -ne 1 -or $disk.Number -ne $diskNumber -or $disk.IsBoot -or $disk.IsSystem -or $disk.Size -ne 64GB) { throw 'Refusing to operate on an unexpected virtual disk.' }
     Set-Disk -Number $disk.Number -IsOffline $true
     $device = '\\.\PhysicalDrive' + $disk.Number
     & python "$PSScriptRoot/pack_windows_disk.py" $device (Join-Path $output 'windows11.hvsparse') --logical-bytes $disk.Size
@@ -119,7 +137,16 @@ No Windows activation, license, preconfigured administrator, or pairing data is 
 Complete Microsoft's setup and use your own license. See SHA256SUMS.
 "@ | Set-Content (Join-Path $output 'READ-ME.txt')
 } finally {
-    if ($isoMounted) { Dismount-DiskImage -ImagePath $iso -ErrorAction SilentlyContinue }
-    if ($diskCreated -and (Test-Path $vhd)) { Dismount-DiskImage -ImagePath $vhd -ErrorAction SilentlyContinue }
-    Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
+    $cleanupSafe = $true
+    if ($isoMounted) {
+        try { Dismount-DiskImage -ImagePath $iso -ErrorAction Stop | Out-Null }
+        catch { $cleanupSafe = $false; Write-Warning ('Could not unmount ISO; temporary files retained at ' + $root + ': ' + $_.Exception.Message) }
+    }
+    if ($diskCreated -and (Test-Path -LiteralPath $vhd)) {
+        try {
+            $imageState = Get-DiskImage -ImagePath $vhd -ErrorAction Stop
+            if ($imageState.Attached) { Dismount-DiskImage -ImagePath $vhd -ErrorAction Stop | Out-Null }
+        } catch { $cleanupSafe = $false; Write-Warning ('Could not verify or detach VHDX; temporary files retained at ' + $root + ': ' + $_.Exception.Message) }
+    }
+    if ($cleanupSafe) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
 }

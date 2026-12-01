@@ -3,7 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['pc-converter/**', '.github/workflows/build-pc-converter.yml']
+    paths: ['pc-converter/**', 'windows/scripts/prepare_windows_cloud.ps1', 'windows/scripts/pack_windows_disk.py', '.github/workflows/build-pc-converter.yml']
+  pull_request:
+    paths: ['pc-converter/**', 'windows/scripts/prepare_windows_cloud.ps1', 'windows/scripts/pack_windows_disk.py', '.github/workflows/build-pc-converter.yml']
 permissions:
   contents: write
 concurrency:
@@ -21,7 +23,10 @@ jobs:
       - name: Prepare local-only payload and run packer fixtures
         run: |
           python pc-converter/prepare.py
+          if ($LASTEXITCODE -ne 0) { throw 'Payload preparation failed' }
           python pc-converter/test_payload.py
+          if ($LASTEXITCODE -ne 0) { throw 'Payload tests failed' }
+          python pc-converter/test_safety.py
           if ($LASTEXITCODE -ne 0) { throw 'Payload tests failed' }
           foreach ($path in @('pc-converter/build/payload/Convert.ps1','pc-converter/build/payload/prepare_windows_local.ps1')) {
             [void][ScriptBlock]::Create((Get-Content -Raw $path))
@@ -75,6 +80,7 @@ jobs:
             pc-converter/build/LintelWindowsConverter-source.zip
           if-no-files-found: error
       - name: Publish direct EXE and corresponding source
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
@@ -83,6 +89,7 @@ jobs:
           gh release create $tag --target $env:GITHUB_SHA --title 'Local Windows Converter EXE - experimental' --prerelease --latest=false --notes 'Runs locally on Windows 10/11 with administrator access and installed Python 3.11+. No GitHub token, ISO upload or cloud conversion. Choose a Windows ARM64 ISO and an output folder with 40+ GB free, then type CONVERT. Unsigned application. Built and safe self-tested on Windows; PowerShell syntax and packer roundtrip fixtures passed. No real Windows media preparation or guest boot has been verified. Includes corresponding GPL source; Windows and firmware are not supplied.' pc-converter/build/LintelWindowsConverter.exe pc-converter/build/SHA256SUMS pc-converter/build/LintelWindowsConverter-source.zip
           if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }
       - name: Export verified build for direct chat attachment
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: actions/github-script@v7
         with:
           script: |
