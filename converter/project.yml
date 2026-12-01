@@ -1,0 +1,52 @@
+name: WindowsConverter
+options:
+  bundleIdPrefix: app.lintel
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    CODE_SIGN_STYLE: Automatic
+targets:
+  WindowsConverter:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Generated
+      - path: Resources
+        buildPhase: resources
+      - path: Assets.xcassets
+    info:
+      path: Generated-Info.plist
+      properties:
+        CFBundleDisplayName: Win Converter
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSRequiresIPhoneOS: true
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UIApplicationSupportsIndirectInputEvents: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortraitUpsideDown
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.lintel.converter
+        PRODUCT_NAME: WindowsConverter
+        SWIFT_OBJC_BRIDGING_HEADER: $(PROJECT_DIR)/Generated/Converter-Bridging-Header.h
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        OTHER_LDFLAGS:
+          - $(inherited)
+          - -lbz2
+    dependencies:
+      - sdk: Security.framework
+      - sdk: UniformTypeIdentifiers.framework
