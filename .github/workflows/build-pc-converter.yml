@@ -26,14 +26,21 @@ jobs:
           foreach ($path in @('pc-converter/build/payload/Convert.ps1','pc-converter/build/payload/prepare_windows_local.ps1')) {
             [void][ScriptBlock]::Create((Get-Content -Raw $path))
           }
-      - name: Compile actual Windows executable and execute safe self-test
+      - name: Compile Windows executable using verified absolute paths
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
           if (-not (Test-Path -LiteralPath $compiler)) { throw "C# compiler not found: $compiler" }
-          # Pass switches as literal strings. In particular, preserve the comma in
-          # /resource:<file>,<name> when invoking csc from PowerShell.
+          # Use native absolute paths; legacy csc must receive the generated file,
+          # not resolve Launcher.cs against the repository working directory.
+          $buildDir = Join-Path $env:GITHUB_WORKSPACE 'pc-converter\build'
+          $source = (Resolve-Path -LiteralPath (Join-Path $buildDir 'Launcher.cs') -ErrorAction Stop).ProviderPath
+          $payload = (Resolve-Path -LiteralPath (Join-Path $buildDir 'payload.zip') -ErrorAction Stop).ProviderPath
+          $manifest = (Resolve-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'pc-converter\app.manifest') -ErrorAction Stop).ProviderPath
+          $exe = Join-Path $buildDir 'LintelWindowsConverter.exe'
+          Write-Host "Compiling source: $source"
+          # Keep the resource file and embedded resource name in one argument.
           $compilerArgs = @(
             '/nologo'
             '/target:exe'
@@ -42,10 +49,10 @@ jobs:
             '/reference:System.Windows.Forms.dll'
             '/reference:System.IO.Compression.dll'
             '/reference:System.IO.Compression.FileSystem.dll'
-            '/win32manifest:pc-converter/app.manifest'
-            '/resource:pc-converter/build/payload.zip,payload.zip'
-            '/out:pc-converter/build/LintelWindowsConverter.exe'
-            'pc-converter/build/Launcher.cs'
+            "/win32manifest:$manifest"
+            "/resource:$payload,payload.zip"
+            "/out:$exe"
+            $source
           )
           & $compiler @compilerArgs
           if ($LASTEXITCODE -ne 0) { throw "Windows EXE compilation failed (exit $LASTEXITCODE). See compiler diagnostics above." }
