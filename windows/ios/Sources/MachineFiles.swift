@@ -105,12 +105,26 @@ actor MachineImporter {
                 let output = try FileHandle(forWritingTo: stage)
                 defer { try? output.close() }
                 var transferred: Int64 = 0
-                while let chunk = try input.read(upToCount: 8 * 1024 * 1024), !chunk.isEmpty {
+                // Keep temporary Foundation buffers bounded for multi-gigabyte images.
+                // A long-running Swift task need not drain an outer autorelease pool.
+                var lastReport: TimeInterval = 0
+                while true {
                     try Task.checkCancellation()
-                    guard Int64(chunk.count) <= size - transferred else { throw ImportError.invalid(name) }
-                    try output.write(contentsOf: chunk)
-                    transferred += Int64(chunk.count)
-                    progress?(name, transferred, size)
+                    let count: Int = try autoreleasepool {
+                        let chunk = try input.read(upToCount: 1024 * 1024) ?? Data()
+                        guard !chunk.isEmpty else { return 0 }
+                        guard Int64(chunk.count) <= size - transferred else { throw ImportError.invalid(name) }
+                        try output.write(contentsOf: chunk)
+                        return chunk.count
+                    }
+                    guard count > 0 else { break }
+                    transferred += Int64(count)
+                    // Avoid enqueuing a UI task for every small copy operation.
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if lastReport == 0 || transferred == size || now - lastReport >= 0.25 {
+                        progress?(name, transferred, size)
+                        lastReport = now
+                    }
                 }
                 guard transferred == size else { throw ImportError.invalid(name) }
                 try output.synchronize()
