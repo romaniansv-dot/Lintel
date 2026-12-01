@@ -12,10 +12,39 @@ before="$output = Join-Path $env:GITHUB_WORKSPACE 'windows/build/cloud-disk'"
 assert source.count(before)==1
 source=source.replace(before,"if (-not $env:LINTEL_OUTPUT) { throw 'Local output folder is missing.' }\n$output = $env:LINTEL_OUTPUT")
 source=source.replace('Use a larger private Windows runner; a standard hosted runner may be too small.','Free more space on the selected local output drive.')
-# Use scratch storage on the selected work drive for DISM as well.
-before='    & dism.exe /Apply-Image '
-assert source.count(before)==1
-source=source.replace(before,"    $dismScratch = Join-Path $root 'dism-scratch'\n    New-Item -ItemType Directory -Path $dismScratch | Out-Null\n    & dism.exe \"/ScratchDir:$dismScratch\" /Apply-Image ")
+# Avoid a quoted native argument ending in backslash on Windows PowerShell 5.1.
+# Keep the DISM log outside the temporary VHD directory, which is deleted on exit.
+before='    & dism.exe /Apply-Image "/ImageFile:$image" "/Index:$($selected.ImageIndex)" "/ApplyDir:${os}:\\" /Compact /CheckIntegrity\n    if ($LASTEXITCODE -ne 0) { throw \'DISM image application failed.\' }'
+assert source.count(before)==1, 'Expected DISM invocation changed; review local conversion patch.'
+after=r'''    $dismScratch = Join-Path $root 'dism-scratch'
+    New-Item -ItemType Directory -Path $dismScratch | Out-Null
+    $dismLog = Join-Path $output 'dism.log'
+    $applyDirectory = "${os}:\."
+    $dismExe = Join-Path $env:WINDIR 'System32\dism.exe'
+    $dismArgs = @(
+        '/English'
+        '/Apply-Image'
+        "/ImageFile:$image"
+        "/Index:$($selected.ImageIndex)"
+        "/ApplyDir:$applyDirectory"
+        "/ScratchDir:$dismScratch"
+        "/LogPath:$dismLog"
+        '/CheckIntegrity'
+    )
+    Write-Host ('DISM version: ' + (Get-Item -LiteralPath $dismExe).VersionInfo.FileVersion)
+    Write-Host ('Applying image to: ' + $applyDirectory)
+    & $dismExe @dismArgs
+    $applyExitCode = $LASTEXITCODE
+    if ($applyExitCode -ne 0) {
+        $unsignedCode = [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$applyExitCode), 0)
+        $hexCode = '0x{0:X8}' -f $unsignedCode
+        if (Test-Path -LiteralPath $dismLog) {
+            Write-Host 'Last DISM log lines:'
+            Get-Content -LiteralPath $dismLog -Tail 35 | ForEach-Object { Write-Host $_ }
+        }
+        throw "DISM image application failed: exit $applyExitCode ($hexCode). Detailed log: $dismLog. If the host DISM is older than the ISO, a newer Windows host or matching Windows ADK Deployment Tools may be required."
+    }'''
+source=source.replace(before,after)
 (payload/'prepare_windows_local.ps1').write_text(source,encoding='utf-8-sig')
 shutil.copyfile(root/'windows/scripts/pack_windows_disk.py',payload/'pack_windows_disk.py')
 (payload/'Convert.ps1').write_text((folder/'Convert.ps1').read_text(),encoding='utf-8-sig')
