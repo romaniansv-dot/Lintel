@@ -10,8 +10,8 @@ root = Path(__file__).resolve().parents[1]
 source = (root / 'windows/scripts/prepare_windows_cloud.ps1').read_text(encoding='utf-8')
 payload = root / 'pc-converter/build/payload.zip'
 with zipfile.ZipFile(payload) as z:
-    local = z.read('prepare_windows_local.ps1').decode('utf-8-sig')
-    converter = z.read('Convert.ps1').decode('utf-8-sig')
+    local = z.read('prepare_windows_local.ps1').decode('utf-8-sig').replace('\r\n', '\n')
+    converter = z.read('Convert.ps1').decode('utf-8-sig').replace('\r\n', '\n')
 for script in (source, local):
     # Formatting must follow creation, identity check, and explicit disk selection.
     for a, b in [('attach vdisk', 'Get-DiskImage -ImagePath $vhd -ErrorAction Stop | Get-Disk'),

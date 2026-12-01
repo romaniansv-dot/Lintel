@@ -71,6 +71,9 @@ jobs:
           $hash = (Get-FileHash pc-converter/build/LintelWindowsConverter.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  LintelWindowsConverter.exe" | Set-Content pc-converter/build/SHA256SUMS -Encoding ascii
           Get-Content pc-converter/build/SHA256SUMS
+      - name: Test virtual disk setup on Windows
+        shell: powershell
+        run: ./pc-converter/test_vhd.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: Lintel-Windows-local-EXE-${{ github.run_number }}
@@ -113,25 +116,3 @@ jobs:
             catch(e) { if(e.status !== 422 && e.status !== 404) throw e; await github.rest.git.createRef({...context.repo,ref:`refs/heads/${branch}`,sha:commit.data.sha}); }
             console.log(`Exported ${bytes.length} bytes, SHA256 ${digest}`);
 
-  vhd-integration:
-    # Only the newly created VHDX is partitioned; no ISO or guest boot involved.
-    runs-on: windows-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      statuses: write
-    steps:
-      - uses: actions/checkout@v4
-      - name: Test production partition setup on disposable VHDX
-        shell: powershell
-        run: ./pc-converter/test_vhd.ps1
-      - name: Report disposable VHD test result
-        if: always()
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            const path = require('path');
-            const file = path.join(process.env.RUNNER_TEMP, 'lintel-vhd-result.txt');
-            const message = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').trim().slice(0, 140) : 'Fixture could not start';
-            await github.rest.repos.createCommitStatus({...context.repo, sha: context.payload.pull_request?.head.sha || context.sha, state: message.startsWith('PASS:') ? 'success' : 'failure', context: 'lintel-vhd-detail', description: message, target_url: `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`});
