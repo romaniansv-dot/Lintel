@@ -20,6 +20,14 @@ for script in (source, local):
                  ('Get-Partition -DiskNumber $diskNumber', '/Apply-Image')]:
         assert script.index(a) < script.index(b), (a, b)
     assert 'Refusing to partition an unexpected disk.' in script
+    # Diskpart chooses free letters rather than relying on a Get-Volume snapshot.
+    format_script = script.split('select disk $diskNumber', 1)[1].split('\n"@', 1)[0]
+    assert format_script.splitlines().count('assign') == 2
+    assert 'assign letter=' not in format_script
+    assert 'PartitionNumber -eq 1' in script and 'PartitionNumber -eq 3' in script
+    assert 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b' in script
+    assert 'ebd0a0a2-b9e5-4433-87c0-68b6b72699c7' in script
+    assert script.index('$esp = [string]$efiPartition.DriveLetter') < script.index('/Apply-Image')
     assert 'ISO is already mounted.' in script
     assert 'if ($cleanupSafe) { Remove-Item' in script
     assert 'temporary files retained at ' in script

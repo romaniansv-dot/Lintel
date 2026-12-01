@@ -71,10 +71,6 @@ try {
     }
     if (-not $selected) { throw 'No ARM64 Windows image found. x64 ISOs cannot be used.' }
     Write-Host ('Applying ARM64 edition: ' + $selected.ImageName)
-    $used = (Get-Volume).DriveLetter
-    $letters = @('Z','Y','X','W','V','U','T','S','R','Q') | Where-Object { $used -notcontains $_ }
-    if ($letters.Count -lt 2) { throw 'No free drive letters for temporary virtual disk.' }
-    $esp = $letters[0]; $os = $letters[1]
     # diskpart scripts use ASCII; refuse paths that would be silently corrupted.
     if ($vhd -match '[^\x20-\x7E]') { throw 'Working path contains non-ASCII characters. Choose an ASCII-only working folder for diskpart.' }
     # Create and attach first. Do not issue any format command until Storage
@@ -98,19 +94,27 @@ select disk $diskNumber
 convert gpt
 create partition efi size=260
 format quick fs=fat32 label="LINTEL_EFI"
-assign letter=$esp
+assign
 create partition msr size=16
 create partition primary
 format quick fs=ntfs label="LintelWindows"
-assign letter=$os
+assign
 exit
 "@
     $commandPath = Join-Path $root 'format-virtual-disk.txt'
     $commands | Set-Content -LiteralPath $commandPath -Encoding ascii
     & diskpart.exe /s $commandPath
     if ($LASTEXITCODE -ne 0) { throw 'Could not partition the isolated virtual disk.' }
+    # diskpart chooses free letters at assignment time, avoiding a stale or
+    # incomplete Get-Volume snapshot. Resolve them only from our validated disk.
     $partitions = @(Get-Partition -DiskNumber $diskNumber -ErrorAction Stop)
-    if (@($partitions | Where-Object DriveLetter -eq $os).Count -ne 1 -or @($partitions | Where-Object DriveLetter -eq $esp).Count -ne 1) { throw 'Virtual disk drive letters did not match. Refusing to apply Windows.' }
+    $efiPartitions = @($partitions | Where-Object { $_.PartitionNumber -eq 1 })
+    $osPartitions = @($partitions | Where-Object { $_.PartitionNumber -eq 3 })
+    if ($efiPartitions.Count -ne 1 -or $osPartitions.Count -ne 1) { throw 'Unexpected virtual disk partition layout. Refusing to apply Windows.' }
+    $efiPartition = $efiPartitions[0]; $osPartition = $osPartitions[0]
+    if ([Guid]$efiPartition.GptType -ne [Guid]'c12a7328-f81f-11d2-ba4b-00a0c93ec93b' -or [Guid]$osPartition.GptType -ne [Guid]'ebd0a0a2-b9e5-4433-87c0-68b6b72699c7' -or -not $efiPartition.DriveLetter -or -not $osPartition.DriveLetter -or $efiPartition.DriveLetter -eq $osPartition.DriveLetter) { throw 'Virtual disk partition types or drive letters did not match. Refusing to apply Windows.' }
+    $esp = [string]$efiPartition.DriveLetter; $os = [string]$osPartition.DriveLetter
+    Write-Host ('Temporary virtual disk letters: EFI ' + $esp + ':, Windows ' + $os + ':')
     & dism.exe /Apply-Image "/ImageFile:$image" "/Index:$($selected.ImageIndex)" "/ApplyDir:${os}:\" /Compact /CheckIntegrity
     if ($LASTEXITCODE -ne 0) { throw 'DISM image application failed.' }
     & "$env:windir\System32\bcdboot.exe" "${os}:\Windows" /s "${esp}:" /f UEFI
