@@ -31,8 +31,29 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-          & $compiler /nologo /target:exe /optimize+ /platform:anycpu /reference:System.Windows.Forms.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /win32manifest:pc-converter/app.manifest /resource:pc-converter/build/payload.zip,payload.zip /out:pc-converter/build/LintelWindowsConverter.exe pc-converter/build/Launcher.cs
-          if ($LASTEXITCODE -ne 0) { throw 'Windows EXE compilation failed' }
+          if (-not (Test-Path -LiteralPath $compiler)) { throw "C# compiler not found: $compiler" }
+          # Pass switches as literal strings. In particular, preserve the comma in
+          # /resource:<file>,<name> when invoking csc from PowerShell.
+          $compilerArgs = @(
+            '/nologo'
+            '/target:exe'
+            '/optimize+'
+            '/platform:anycpu'
+            '/reference:System.Windows.Forms.dll'
+            '/reference:System.IO.Compression.dll'
+            '/reference:System.IO.Compression.FileSystem.dll'
+            '/win32manifest:pc-converter/app.manifest'
+            '/resource:pc-converter/build/payload.zip,payload.zip'
+            '/out:pc-converter/build/LintelWindowsConverter.exe'
+            'pc-converter/build/Launcher.cs'
+          )
+          & $compiler @compilerArgs
+          if ($LASTEXITCODE -ne 0) { throw "Windows EXE compilation failed (exit $LASTEXITCODE). See compiler diagnostics above." }
+          if (-not (Test-Path -LiteralPath 'pc-converter/build/LintelWindowsConverter.exe')) { throw 'Compiler did not produce the EXE.' }
+      - name: Execute safe EXE self-test and generate checksum
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
           & ./pc-converter/build/LintelWindowsConverter.exe --self-test
           if ($LASTEXITCODE -ne 0) { throw 'EXE safe self-test failed' }
           $hash = (Get-FileHash pc-converter/build/LintelWindowsConverter.exe -Algorithm SHA256).Hash.ToLowerInvariant()
