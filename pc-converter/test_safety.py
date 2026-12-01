@@ -24,8 +24,7 @@ for script in (source, local):
     format_script = script.split('select disk $diskNumber', 1)[1].split('\n"@', 1)[0]
     assert format_script.splitlines().count('assign') == 2
     assert 'assign letter=' not in format_script
-    assert 'PartitionNumber -eq 1' in script and 'PartitionNumber -eq 3' in script
-    assert script.index('Partition diagnostic:') < script.index('Virtual disk partition types or drive letters did not match')
+    assert '-PartitionNumber 1 -ErrorAction Stop' in script and '-PartitionNumber 3 -ErrorAction Stop' in script
     assert 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b' in script
     assert 'ebd0a0a2-b9e5-4433-87c0-68b6b72699c7' in script
     assert script.index('$esp = [string]$efiPartition.DriveLetter') < script.index('/Apply-Image')

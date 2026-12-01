@@ -107,18 +107,12 @@ exit
     if ($LASTEXITCODE -ne 0) { throw 'Could not partition the isolated virtual disk.' }
     # diskpart chooses free letters at assignment time, avoiding a stale or
     # incomplete Get-Volume snapshot. Resolve them only from our validated disk.
-    $partitions = @(Get-Partition -DiskNumber $diskNumber -ErrorAction Stop)
-    $efiPartitions = @($partitions | Where-Object { $_.PartitionNumber -eq 1 })
-    $osPartitions = @($partitions | Where-Object { $_.PartitionNumber -eq 3 })
+    # Resolve each partition directly. Do not retain an enumerated collection of
+    # live Storage provider objects: some hosts report stale data after diskpart.
+    $efiPartitions = @(Get-Partition -DiskNumber $diskNumber -PartitionNumber 1 -ErrorAction Stop | Select-Object PartitionNumber,GptType,DriveLetter,AccessPaths,IsHidden,IsOffline)
+    $osPartitions = @(Get-Partition -DiskNumber $diskNumber -PartitionNumber 3 -ErrorAction Stop | Select-Object PartitionNumber,GptType,DriveLetter,AccessPaths,IsHidden,IsOffline)
     if ($efiPartitions.Count -ne 1 -or $osPartitions.Count -ne 1) { throw 'Unexpected virtual disk partition layout. Refusing to apply Windows.' }
     $efiPartition = $efiPartitions[0]; $osPartition = $osPartitions[0]
-    # Log exact values before the guard so a mismatch can be diagnosed without
-    # relaxing checks or modifying any other disk. Access paths can reveal local
-    # mount paths; review the transcript before sharing it.
-    foreach ($p in @($efiPartition, $osPartition)) {
-        $letterCode = if ($null -eq $p.DriveLetter) { 'null' } else { [string][int][char]$p.DriveLetter }
-        Write-Host ('Partition diagnostic: disk={0} partition={1} GPT={2} letter={3} letterCode={4} accessPaths={5} hidden={6} offline={7}' -f $diskNumber, $p.PartitionNumber, $p.GptType, $p.DriveLetter, $letterCode, ($p.AccessPaths -join ';'), $p.IsHidden, $p.IsOffline)
-    }
     if ([Guid]$efiPartition.GptType -ne [Guid]'c12a7328-f81f-11d2-ba4b-00a0c93ec93b' -or [Guid]$osPartition.GptType -ne [Guid]'ebd0a0a2-b9e5-4433-87c0-68b6b72699c7' -or -not $efiPartition.DriveLetter -or -not $osPartition.DriveLetter -or $efiPartition.DriveLetter -eq $osPartition.DriveLetter) { throw 'Virtual disk partition types or drive letters did not match. Refusing to apply Windows.' }
     $esp = [string]$efiPartition.DriveLetter; $os = [string]$osPartition.DriveLetter
     Write-Host ('Temporary virtual disk letters: EFI ' + $esp + ':, Windows ' + $os + ':')
