@@ -112,3 +112,15 @@ jobs:
             try { await github.rest.git.updateRef({...context.repo,ref:`heads/${branch}`,sha:commit.data.sha,force:false}); }
             catch(e) { if(e.status !== 422 && e.status !== 404) throw e; await github.rest.git.createRef({...context.repo,ref:`refs/heads/${branch}`,sha:commit.data.sha}); }
             console.log(`Exported ${bytes.length} bytes, SHA256 ${digest}`);
+
+  vhd-integration:
+    # Only the newly created VHDX is partitioned; no ISO or guest boot involved.
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test production partition setup on disposable VHDX
+        shell: powershell
+        run: ./pc-converter/test_vhd.ps1
