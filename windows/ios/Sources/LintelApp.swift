@@ -260,14 +260,21 @@ struct LintelSettings: View {
     @AppStorage("lintel.ramMB") private var ramMB = 4096
     @AppStorage("lintel.microphone") private var microphone = false
     @AppStorage("lintel.networkDisabled") private var networkDisabled = false
+    @State private var driverPicker = false
+    @State private var importingDriver = false
+    @State private var driverMessage: String?
+    private let driverImporter = MachineImporter()
+    private var maxMemory: Int { max(2048, Int(ProcessInfo.processInfo.physicalMemory >> 20) / 256 * 256) }
+    private var driverPresent: Bool { FileManager.default.fileExists(atPath: MachineFiles.directory.appendingPathComponent("network-drivers.img").path) }
     private var locked: Bool { vm.isVMRunning || vm.isUnpacking }
     var body: some View {
         NavigationStack {
             Form {
                 Section("Machine") {
                     Stepper("CPU cores: \(cpus)", value: $cpus, in: 1...min(4, ProcessInfo.processInfo.activeProcessorCount))
-                    Stepper("Memory: \(ramMB) MB", value: $ramMB, in: 2048...8192, step: 256)
-                    Text("4 GB is a starting point, not a compatibility guarantee. Lintel refuses to start when the requested memory exceeds its available budget. More RAM can cause iOS to terminate the app.")
+                    Stepper("Memory: \(ramMB) MB", value: $ramMB, in: 2048...maxMemory, step: 256)
+                    Button("Use maximum memory") { ramMB = maxMemory }
+                    Text("Lintel tries the selected amount and will use less if its reserved pool is smaller. Set memory before enabling JIT; reopen Lintel to increase an already reserved pool. 4 GB or more is recommended for Windows 11. High memory use can make iOS close the app.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }.disabled(locked)
                 Section("Guest access") {
@@ -280,6 +287,10 @@ struct LintelSettings: View {
                             }
                         }
                     Toggle("Network disabled", isOn: $networkDisabled).disabled(locked)
+                    Text("Windows uses your iPhone or iPad connection through virtual Ethernet, not a Wi-Fi network list. It needs the Windows ARM64 VirtIO NetKVM driver.").font(.footnote).foregroundStyle(.secondary)
+                    Button(driverPresent ? "Network driver disk imported" : "Import network driver disk") { driverPicker = true }
+                        .disabled(locked || importingDriver || driverPresent)
+                    if let driverMessage { Text(driverMessage).font(.footnote).textSelection(.enabled) }
                     Toggle("Offer Safari handoff", isOn: Binding(get: { vm.useSafariForOAuth }, set: { value in
                         vm.useSafariForOAuth = value
                         WinIOSBridge.shared.useSafariForGuestLinks = value
@@ -306,7 +317,26 @@ struct LintelSettings: View {
                 }
             }
             .navigationTitle("Settings")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(importingDriver) } }
+            .interactiveDismissDisabled(importingDriver)
+            .fileImporter(isPresented: $driverPicker, allowedContentTypes: [.data]) { result in
+                switch result {
+                case .failure(let error): driverMessage = error.localizedDescription
+                case .success(let url):
+                    guard url.lastPathComponent.lowercased() == "network-drivers.img" else {
+                        driverMessage = "Choose the file named network-drivers.img. Your Windows disk was not changed."
+                        return
+                    }
+                    importingDriver = true; vm.isImportingMachine = true
+                    Task {
+                        defer { importingDriver = false; vm.isImportingMachine = false }
+                        do {
+                            _ = try await driverImporter.importFiles([url])
+                            driverMessage = "Driver disk imported. Start Windows and install the ARM64 NetKVM driver from the new disk."
+                        } catch { driverMessage = error.localizedDescription }
+                    }
+                }
+            }
         }
     }
 }
@@ -327,7 +357,7 @@ struct LintelSession: View {
                         .accessibilityLabel("Back to library; keep session running")
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Windows 11").font(.headline)
-                        Text(vm.isVMRunning ? "\(vm.fbWidth) × \(vm.fbHeight) · ARM64" : "Lintel session")
+                        Text(vm.isVMRunning ? vm.vmStatusText : "Lintel session")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()

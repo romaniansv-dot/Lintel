@@ -17,6 +17,7 @@ struct MachineImportTests {
         }
         let destination = root.appendingPathComponent("machine", isDirectory: true)
         let importer = MachineImporter(destination: destination)
+        try check(MachineImporter.destinationName(for: URL(fileURLWithPath: "/anything/network-drivers.img")) == "network-drivers.img", "Driver image cannot replace the Windows disk")
         try check(MachineImporter.destinationName(for: URL(fileURLWithPath: "/anything/My PC.IMG")) == "windows11.img", "Normalize IMG filename")
         try check(MachineImporter.destinationName(for: URL(fileURLWithPath: "/anything/test.hvsparse")) == "windows11.hvsparse", "Normalize packed filename")
         try check(MachineImporter.destinationName(for: URL(fileURLWithPath: "/anything/edk2-arm-vars.fd")) == "vars.fd", "Recognize firmware alias")
@@ -27,6 +28,13 @@ struct MachineImportTests {
         try check(FileManager.default.fileExists(atPath: disk.path), "Preserve original import")
         do { _ = try await importer.importFiles([disk]); throw TestFailure(message: "Existing disk replaced") }
         catch is MachineImporter.ImportError { }
+        let drivers = try file("network-drivers.img", bytes: 16_777_216)
+        let driverHandle = try FileHandle(forWritingTo: drivers)
+        try driverHandle.seek(toOffset: 510)
+        try driverHandle.write(contentsOf: Data([0x55, 0xaa])); try driverHandle.close()
+        _ = try await importer.importFiles([drivers])
+        try check(FileManager.default.fileExists(atPath: destination.appendingPathComponent("network-drivers.img").path), "Import driver disk separately")
+        try check(FileManager.default.fileExists(atPath: destination.appendingPathComponent("windows11.img").path), "Windows disk preserved")
         let firmware = try file("edk2-aarch64-code.fd", bytes: 1048576)
         _ = try await importer.importFiles([firmware], moveFiles: true)
         try check(!FileManager.default.fileExists(atPath: firmware.path), "Move internal staged download without a second copy")

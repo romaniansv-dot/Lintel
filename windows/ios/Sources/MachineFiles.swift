@@ -70,6 +70,7 @@ actor MachineImporter {
         let name = source.lastPathComponent.lowercased()
         if name == "code.fd" || name == "edk2-aarch64-code.fd" { return "code.fd" }
         if name == "vars.fd" || name == "edk2-arm-vars.fd" { return "vars.fd" }
+        if name == "network-drivers.img" { return "network-drivers.img" }
         if source.pathExtension.lowercased() == "img" { return "windows11.img" }
         if source.pathExtension.lowercased() == "hvsparse" { return "windows11.hvsparse" }
         return nil
@@ -98,6 +99,12 @@ actor MachineImporter {
             guard v.isRegularFile == true, v.isSymbolicLink != true else { throw ImportError.invalid(name) }
             if name.hasSuffix(".fd") {
                 guard size >= 1_048_576 && size <= 67_108_864 else { throw ImportError.invalid(name) }
+            } else if name == "network-drivers.img" {
+                guard size >= 16_777_216 && size <= 268_435_456 else { throw ImportError.invalid(name) }
+                let handle = try FileHandle(forReadingFrom: source)
+                defer { try? handle.close() }
+                try handle.seek(toOffset: 510)
+                guard try handle.read(upToCount: 2) == Data([0x55, 0xaa]) else { throw ImportError.invalid(name) }
             } else if name.hasSuffix(".img") {
                 guard size >= 67_108_864 && size <= 549_755_813_888 else { throw ImportError.invalid(name) }
                 let handle = try FileHandle(forReadingFrom: source)

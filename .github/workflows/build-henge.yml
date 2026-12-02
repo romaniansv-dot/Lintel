@@ -20,7 +20,7 @@ on:
         required: false
         type: string
   push:
-    branches: ['remake/windows-first']
+    branches: ['remake/windows-first', 'fix-hvsparse-start-errors']
     paths: ['windows/**', '.github/workflows/build-henge.yml', '.github/workflows/iso-engine.yml']
 permissions:
   contents: read

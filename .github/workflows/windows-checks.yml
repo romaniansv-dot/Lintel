@@ -23,6 +23,10 @@ jobs:
       - run: python3 -m pip install PyYAML
       - run: sudo apt-get update -qq && sudo apt-get install -y libbz2-dev
       - run: make test
+      - name: Test RAM sizing and fallback
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Iwindows/ios/Sources/Native windows/tests/test_ram_plan.c -o /tmp/test-ram-plan
+          /tmp/test-ram-plan
       - name: Check CPU signal-stack cleanup over restarts
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Iwindows/host windows/tests/test_cpu_altstack.c -o /tmp/test-cpu-altstack

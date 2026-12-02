@@ -4,6 +4,7 @@
 #include "hvsparse.h"
 #include "share.h"
 #include "winios_jit.h"
+#include "winios_ram_plan.h"
 #include "winvm.h"
 
 #import <AVFoundation/AVFoundation.h>
@@ -173,7 +174,9 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
 }
 
 - (BOOL)tryAcquireJIT:(BOOL)detachAfter {
-    BOOL ok = winios_jit_acquire(WINIOS_JIT_DEFAULT_BYTES, detachAfter);
+    NSInteger selected = [[NSUserDefaults standardUserDefaults] integerForKey:@"lintel.ramMB"];
+    if (selected < 2048) selected = 4096;
+    BOOL ok = winios_jit_acquire(WINIOS_JIT_DEFAULT_BYTES, detachAfter, (uint64_t)selected);
     dispatch_async(_diagQueue, ^{
         [self writeDiagnosticsSnapshot];
     });
@@ -269,7 +272,9 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
 - (BOOL)configureCPUCount:(int)count memoryMB:(uint64_t)memoryMB {
     if (_vmRunning || _unpacking || _creating || _hasStarted) return NO;
     int maxCPUs = (int)MIN(4, [NSProcessInfo processInfo].activeProcessorCount);
-    if (count < 1 || count > maxCPUs || memoryMB < 2048 || memoryMB > 8192 || memoryMB % 256) return NO;
+    uint64_t physicalMB = [NSProcessInfo processInfo].physicalMemory >> 20;
+    if (count < 1 || count > maxCPUs || memoryMB < 2048 ||
+        !physicalMB || memoryMB > physicalMB || memoryMB % 256) return NO;
     _requestedCPUs = count;
     _requestedRamMB = memoryMB;
     return YES;
@@ -413,8 +418,9 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     uint64_t ramMB = _requestedRamMB;
     uint64_t budgetMB = preallocRam ? (preallocBytes >> 20) : [self availableMemoryMB];
     if (!preallocRam) budgetMB = budgetMB > 768 ? budgetMB - 768 : 0;
-    if (ramMB > budgetMB) {
-        _vmStatus = [NSString stringWithFormat:@"Not enough available memory for %llu MB. Lower memory in Settings or close other apps.", ramMB];
+    ramMB = winios_ram_for_start(ramMB, budgetMB);
+    if (ramMB == 0) {
+        _vmStatus = @"Not enough memory to start Windows. Close other apps and reopen Lintel.";
         [self notifyChanged];
         return;
     }
@@ -429,6 +435,8 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     NSString *codePath = [dir stringByAppendingPathComponent:@"code.fd"];
     NSString *varsPath = [dir stringByAppendingPathComponent:@"vars.fd"];
     NSString *diskPath = [dir stringByAppendingPathComponent:@"windows11.img"];
+    NSString *driverPath = [dir stringByAppendingPathComponent:@"network-drivers.img"];
+    BOOL hasDriverDisk = [[NSFileManager defaultManager] fileExistsAtPath:driverPath];
 
     _configuredRamMB = ramMB;
     _configuredCPUs = _requestedCPUs;
@@ -437,7 +445,7 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         .code_fd = codePath.fileSystemRepresentation,
         .vars_fd = varsPath.fileSystemRepresentation,
         .disk0 = diskPath.fileSystemRepresentation,
-        .disk1 = NULL,
+        .disk1 = hasDriverDisk ? driverPath.fileSystemRepresentation : NULL,
         .share_dir = sharedDir.fileSystemRepresentation,
         .share_sock = shareSock.fileSystemRepresentation,
         .ncpus = _configuredCPUs,
@@ -475,7 +483,9 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     _lastMachTicks = mach_absolute_time();
     _lastWfiTicks = 0;
     _lastWfiIdlePct = 0.0;
-    _vmStatus = [NSString stringWithFormat:@"Running Windows 11 ARM64 (%d vCPUs, %llu MB RAM)", _configuredCPUs, _configuredRamMB];
+    _vmStatus = _configuredRamMB < _requestedRamMB
+        ? [NSString stringWithFormat:@"Running with %llu MB RAM (requested %llu MB). iOS memory is limited; reopen Lintel after changing memory.", _configuredRamMB, _requestedRamMB]
+        : [NSString stringWithFormat:@"Running Windows 11 ARM64 (%d vCPUs, %llu MB RAM)", _configuredCPUs, _configuredRamMB];
     [[UIApplication sharedApplication] setIdleTimerDisabled:YES];
 
     hv_winvm_start(1, vm_exit_trampoline);
