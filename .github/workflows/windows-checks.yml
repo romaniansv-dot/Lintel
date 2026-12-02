@@ -27,6 +27,15 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Iwindows/host windows/tests/test_cpu_altstack.c -o /tmp/test-cpu-altstack
           /tmp/test-cpu-altstack
+      - name: Test storage reset and flush behavior (Linux fixtures)
+        run: |
+          mkdir -p /tmp/lintel-compat
+          printf '#define TARGET_OS_IPHONE 1\n' > /tmp/lintel-compat/TargetConditionals.h
+          FLAGS="-std=c11 -Wall -Wextra -ffunction-sections -fdata-sections -I/tmp/lintel-compat -Iwindows/core -Iwindows/host -Iwindows/devices"
+          cc $FLAGS windows/devices/nvme.c windows/tests/test_nvme_reset.c -Wl,--gc-sections -pthread -o /tmp/lintel-nvme-reset
+          /tmp/lintel-nvme-reset
+          cc $FLAGS -D_XOPEN_SOURCE=700 -DF_BARRIERFSYNC=0xdead windows/host/disk.c windows/tests/test_disk_flush.c -Wl,--gc-sections -Wl,--wrap=fsync -pthread -o /tmp/lintel-disk-flush
+          /tmp/lintel-disk-flush
   swift-parse:
     runs-on: macos-26-intel
     timeout-minutes: 10

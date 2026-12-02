@@ -470,6 +470,24 @@ static void nvme_reset_ctrl(HvNvme *nv) {
     nvme_update_intx(nv);
 }
 
+/* System reset: clear guest-visible controller state but preserve the disk. */
+void hv_nvme_system_reset(HvNvme *nv) {
+    if (!nv) return;
+    pthread_mutex_lock(&nv->mu);
+    nvme_reset_ctrl(nv);
+    nv->intms = 0;
+    nv->cc = 0;
+    nv->aqa = 0;
+    nv->asq = 0;
+    nv->acq = 0;
+    nv->temp_thresh = 358;
+    nv->arb_feat = 0;
+    nv->pm_feat = 0;
+    nv->vwc_feat = 1;
+    nv->num_queues_feat = (15u << 16) | 15u;
+    pthread_mutex_unlock(&nv->mu);
+}
+
 static void nvme_enable_ctrl(HvNvme *nv) {
     uint16_t asqs = (uint16_t)((nv->aqa & 0xfff) + 1u);
     uint16_t acqs = (uint16_t)(((nv->aqa >> 16) & 0xfff) + 1u);

@@ -169,10 +169,8 @@ int hv_winvm_create(const HvWinVmConfig *c, char *err, size_t errlen) {
     int r = c->jit_rx ? hv_machine_init_jit(&m, c->jit_rx, c->jit_rw, jit) : hv_machine_init(&m, jit);
     if (r != 0) return fail(err, errlen, "Cannot initialize ARM64 JIT region (is JIT active?).");
 
-#if TARGET_OS_IPHONE
-    /* Defer synchronous guest NVMe FLUSH fsyncs on iOS APFS NAND; explicit host checkpoints call hv_disk_sync(). */
-    if (!getenv("HV_FLUSH")) hv_knob[HV_K_FLUSH] = 1;
-#endif
+/* Guest FLUSH requests must reach storage by default. HV_FLUSH can still be
+     explicitly configured for controlled experiments. */
 
     m.log = c->log;
     m.stats_interval = c->stats_interval;
@@ -275,6 +273,11 @@ int hv_winvm_run_cpu0(void) {
         if (cpus[0].halted == 2 && !atomic_load(&stop_requested)) {
             fprintf(stderr, "winvm: guest requested PSCI SYSTEM_RESET — rebooting...\n");
             join_secondaries();
+            /* Include writes a secondary CPU may have completed after the first flush. */
+            hv_winvm_flush_disks();
+            /* Reset the NVMe controller state as well as its PCIe transport. */
+            hv_nvme_system_reset(board.nvme0);
+            hv_nvme_system_reset(board.nvme1);
             /* Reset GIC, ITS, PCIe, and pflash state for warm reboot */
             if (board.gic) {
                 pthread_mutex_lock(&board.gic->mu);
@@ -317,6 +320,7 @@ static void *cpu0_thread(void *unused) {
     int r = hv_winvm_run_cpu0();
     atomic_store(&stop_requested, 1);
     join_secondaries();
+    hv_winvm_flush_disks();
     if (exit_cb) exit_cb(r);
     return NULL;
 }
