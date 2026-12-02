@@ -53,7 +53,7 @@ require('LINTEL_DEBUG_SCREENSHOT' in bridge and 'uptime <= 240' not in bridge, '
 require('_configuredCPUs = _requestedCPUs' in bridge, 'CPU preference is ignored')
 require('uint64_t ramMB = _requestedRamMB' in bridge, 'RAM preference is ignored')
 require('winios_ram_for_start(ramMB, budgetMB)' in bridge, 'RAM must fit its backing mapping')
-require('.disk1 = hasDriverDisk ?' in bridge and 'network-drivers.img' in bridge, 'Driver image must be separate from Windows disk')
+require('network-drivers.img' in bridge and 'copyItemAtPath:driverPath toPath:driverWorkPath' in bridge and '.disk1 = driverWorkPath ?' in bridge and '.disk1_writable = driverWorkPath ? 1 : 0' in bridge, 'Use a separate disposable writable copy of the imported driver image')
 require('BOOL safariDefault = [ud boolForKey:@"lintel.safariOAuth"]' in bridge, 'Safari handoff should default off')
 require('LINTEL_ALLOW_MICROPHONE' in (W/'host/audio_mac.c').read_text(), 'Audio capture consent missing')
 provision = (W/'scripts/provision_windows_arm64.py').read_text()
