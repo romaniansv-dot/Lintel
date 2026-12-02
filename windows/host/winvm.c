@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "audio_mac.h"
+#include "cpu_altstack.h"
 #include "dispatch.h"
 #include "net_slirp.h"
 #include "share.h"
@@ -81,12 +82,9 @@ static void on_ill(int sig, siginfo_t *info, void *ctx) {
     sigaction(sig, prior, NULL);
 }
 
-static void prepare_cpu_thread(void) {
-    static __thread int done;
-    if (done) return;
-    done = 1;
-    stack_t ss = {.ss_sp = malloc(1u << 16), .ss_size = 1u << 16, .ss_flags = 0};
-    if (ss.ss_sp) sigaltstack(&ss, NULL);
+static void prepare_cpu_thread(HvCpuAltStack *stack) {
+    if (!hv_cpu_altstack_install(stack, 1u << 16))
+        fprintf(stderr, "winvm: could not install alternate signal stack\n");
     sigset_t set;
     sigfillset(&set);
     sigdelset(&set, SIGSEGV);
@@ -227,12 +225,15 @@ static void *kicker_thread(void *unused) {
 
 static void *secondary_thread(void *arg) {
     HvCpu *c = arg;
-    prepare_cpu_thread();
+    HvCpuAltStack stack;
+    prepare_cpu_thread(&stack);
     int r = hv_run(c);
     if (!c->halted) {
         fprintf(stderr, "winvm: cpu %u stopped (%s) at pc=%llx el=%u\n",
                 c->index, hv_winvm_reason_name(r), (unsigned long long)c->pc, c->el);
     }
+    if (!hv_cpu_altstack_restore(&stack))
+        fprintf(stderr, "winvm: could not restore alternate signal stack\n");
     return NULL;
 }
 
@@ -265,7 +266,8 @@ void hv_winvm_flush_disks(void) {
 }
 
 int hv_winvm_run_cpu0(void) {
-    prepare_cpu_thread();
+    HvCpuAltStack stack;
+    prepare_cpu_thread(&stack);
     for (;;) {
         int r = hv_run(&cpus[0]);
         hv_winvm_flush_disks();
@@ -304,6 +306,8 @@ int hv_winvm_run_cpu0(void) {
             spawn_secondaries();
             continue;
         }
+        if (!hv_cpu_altstack_restore(&stack))
+            fprintf(stderr, "winvm: could not restore alternate signal stack\n");
         return r;
     }
 }
