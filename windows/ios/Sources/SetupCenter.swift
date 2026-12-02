@@ -90,50 +90,61 @@ struct JITSetup: View {
     var body: some View {
         Form {
             Section {
-                Label(vm.isJITLive ? "JIT is live." : "Unlock native code execution.", systemImage: "bolt.fill").font(.title2.bold())
-                Text("Lintel translates Windows ARM64 instructions into native ARM64 code. JIT is required to run this engine; a debugger badge alone is not enough.")
-                LabeledContent("Installed signing entitlement", value: vm.hasJITEntitlement ? "Present" : "Missing — reinstall required")
-                LabeledContent("TXM / SPTM", value: vm.txmStatus)
-                LabeledContent("Debugger", value: vm.isDebuggerAttached ? "Attached" : "Not attached")
-                LabeledContent("Executable-code self-test", value: vm.isJITLive ? "Passed" : "Not passed")
-                Text(vm.jitStatusText).font(.footnote).textSelection(.enabled)
+                Label(vm.isJITLive ? "JIT is ready" : "Enable JIT to start Windows", systemImage: vm.isJITLive ? "checkmark.circle.fill" : "bolt.fill")
+                    .font(.title2.bold()).foregroundStyle(vm.isJITLive ? Color.green : Color.primary)
+                Text(vm.isJITLive ? "Lintel’s executable-code self-test passed in this app process." : "JIT lets Lintel run translated code. Pairing and activation use a compatible helper or debugger.")
+                if vm.isWaitingForJIT { ProgressView("Waiting for JIT…") }
                 if let error = vm.jitError { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             }
-            Section("Activation method") {
+            Section("1 · Choose a method") {
                 Picker("Method", selection: $method) {
                     Text("StikDebug").tag("stikdebug")
                     Text("External debugger / LLDB").tag("debugger")
                 }.disabled(vm.isJITLive || vm.isWaitingForJIT)
                 if method == "stikdebug" {
-                    Text(vm.stikDebugInstalled ? "StikDebug is installed." : "StikDebug was not detected. Install it before requesting JIT.")
+                    Text(vm.stikDebugInstalled ? "StikDebug detected." : "Install StikDebug before activating JIT.")
                     if #available(iOS 27.0, *) {
-                        NavigationLink("Pair on this iPhone or iPad (iOS 27+)") { StikDebugOnDevicePairing() }
+                        NavigationLink("Pair on this iPhone or iPad") { StikDebugOnDevicePairing() }
                     } else {
-                        Text("On-device pairing requires iOS or iPadOS 27 or later. On older versions, use StikDebug's computer pairing-file instructions.")
+                        Text("On-device pairing needs iOS or iPadOS 27 or later. Earlier versions use StikDebug’s computer pairing-file instructions.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Link("Download StikDebug", destination: URL(string: "https://github.com/StikDebug/StikDebug/releases/latest")!)
-                    Link("Pairing and setup instructions", destination: URL(string: "https://github.com/StikDebug/StikDebug/blob/main/PAIRING.md")!)
+                    Link("StikDebug pairing instructions", destination: URL(string: "https://github.com/StikDebug/StikDebug/blob/main/PAIRING.md")!)
                     Link("LocalDevVPN", destination: URL(string: "https://apps.apple.com/app/localdevvpn/id6755608044")!)
-                    Text("Requires a compatible iOS version, Developer Mode, a valid pairing file in StikDebug, and its supported loopback VPN setup. On iOS/iPadOS 27 or later, StikDebug can create the pairing file on this device; earlier versions require the computer pairing method. Lintel sends its bundled matching JIT script, not your pairing file. It does not silently download developer disk images or upload device credentials.")
+                    Text("Pairing takes place in StikDebug, not Lintel. You may also need Developer Mode and its loopback VPN. Lintel never reads your pairing file.")
                         .font(.footnote).foregroundStyle(.secondary)
                     if ProcessInfo.processInfo.environment["LC_HOME_PATH"] != nil {
                         Text("Inside LiveContainer, enable ‘Use LiveContainer’s Bundle ID’ in its settings. Compatibility still needs device testing.").font(.footnote)
                     }
                 } else {
-                    Text("Attach a compatible debugger to this running Lintel process. On TXM devices, use Lintel’s bundled henge-jit.js script or the documented Mac helper; plain attachment cannot prepare executable regions. Return here to verify the self-test.")
+                    Text("Attach a compatible debugger to this running Lintel process. On TXM devices, use Lintel’s bundled henge-jit.js or the documented Mac helper; plain attachment cannot prepare executable regions.")
                     Link("Mac JIT helper and instructions", destination: URL(string: "https://github.com/romaniansv-dot/Lintel/blob/remake/windows-first/docs/DOWNLOADS-AND-JIT.md")!)
                 }
+            }
+            Section("2 · Activate") {
                 Button(vm.isWaitingForJIT ? "Waiting for JIT…" : vm.isJITLive ? "JIT verified" : "Enable JIT", systemImage: "bolt.fill") {
                     vm.enableSelectedJIT()
-                }.frame(minHeight: 44).disabled(vm.isJITLive || vm.isWaitingForJIT || !vm.hasJITEntitlement)
+                }.frame(minHeight: 48).disabled(vm.isJITLive || vm.isWaitingForJIT || !vm.hasJITEntitlement)
+                if !vm.hasJITEntitlement {
+                    Text("This installation is missing get-task-allow. Back up your data and use a compatible development signing method to update it.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 if vm.isWaitingForJIT { Button("Stop waiting") { vm.stopWaitingForJIT() }.frame(minHeight: 44) }
                 Button("Check again") { vm.onAppBecameActive() }.frame(minHeight: 44)
-            }
-            Section("What this does — and does not — do") {
-                Text("Ready means the native allocator actually executed generated ARM64 test code, not just that another app opened. JIT access normally lasts for this app process and may need enabling again after a restart. iOS can still reclaim memory or terminate the process. More CPU cores or RAM is not a guaranteed speed boost.")
-                Text("Lintel does not bypass iOS signing, Developer Mode, or pairing. It does not include an embedded StikJIT helper extension. StikDebug handoff and external LLDB are the available methods; this integration still needs physical-device validation.")
+                Text("Return to Lintel after using the helper and wait for the self-test. Opening another app alone does not mean JIT is ready.")
                     .font(.footnote).foregroundStyle(.secondary)
+            }
+            Section {
+                DisclosureGroup("Technical details") {
+                    LabeledContent("Signing entitlement", value: vm.hasJITEntitlement ? "Present" : "Missing")
+                    LabeledContent("TXM / SPTM", value: vm.txmStatus)
+                    LabeledContent("Debugger", value: vm.isDebuggerAttached ? "Attached" : "Not attached")
+                    LabeledContent("Executable-code self-test", value: vm.isJITLive ? "Passed" : "Not passed")
+                    Text(vm.jitStatusText).font(.footnote).textSelection(.enabled)
+                    Text("JIT usually lasts for this app process. iOS memory limits still apply. Lintel does not bypass signing, Developer Mode or pairing. StikDebug handoff and physical-device compatibility remain unverified.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
             }
         }
         .navigationTitle("JIT acceleration")

@@ -23,112 +23,170 @@ struct LintelApp: App {
 
 struct LintelHome: View {
     @ObservedObject var vm: VMViewModel
+    @Environment(\.scenePhase) private var phase
     @State private var setup = false
     @State private var settings = false
     @State private var downloadCenter = false
+    @State private var jitSetup = false
     @State private var session = false
+    @State private var entries = MachineFiles.inventory()
+    @ObservedObject private var downloads = RuntimeDownloads.shared
+
+    private var hasFirmware: Bool { entries.filter { $0.name.hasSuffix(".fd") && $0.present }.count == 2 }
+    private var hasDisk: Bool { entries.contains { !$0.name.hasSuffix(".fd") && $0.present } }
+    private var completeSteps: Int { (hasDisk ? 1 : 0) + (hasFirmware ? 1 : 0) + (vm.isJITLive ? 1 : 0) }
+    private var machineBusy: Bool { vm.isImportingMachine || downloads.isBusy }
+    private var nextTitle: String {
+        if vm.isVMRunning { return "Return to Windows" }
+        if vm.isUnpacking { return "View disk preparation" }
+        if !hasDisk { return "Import a Windows disk" }
+        if !hasFirmware || !vm.machineReady { return "Continue setup" }
+        if !vm.isJITLive { return "Set up JIT" }
+        return "Open Windows"
+    }
+    private var heroDetail: String {
+        if vm.isVMRunning { return "Your session is running." }
+        if vm.isUnpacking { return "Your Windows disk is being prepared. Keep Lintel open." }
+        if !hasDisk { return "Start with your prepared Windows .hvsparse or .img file." }
+        if !hasFirmware { return "Your disk is here. Add the missing firmware next." }
+        if !vm.machineReady { return "Check your machine files before starting." }
+        if !vm.isJITLive { return "Your files are here. Enable JIT to continue." }
+        return "Files and JIT are ready. Windows boot has not been verified yet."
+    }
+    private func refresh() { entries = MachineFiles.inventory(); vm.syncFromBridge() }
+    private func nextAction() {
+        if vm.isVMRunning || vm.isUnpacking { session = true }
+        else if !hasDisk || !hasFirmware || !vm.machineReady { setup = true }
+        else if !vm.isJITLive { jitSetup = true }
+        else { session = true }
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(vm.machineReady ? "Your Windows workspace." : "Let’s finish your PC.")
-                            .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                VStack(alignment: .leading, spacing: 22) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("YOUR WORKSPACE").font(.caption.bold()).tracking(1.4).foregroundStyle(.secondary)
+                        Text("Windows, in Lintel.").font(.system(.largeTitle, design: .rounded, weight: .bold))
                             .fixedSize(horizontal: false, vertical: true)
-                        Text("A Windows workspace, powered by an experimental ARM64 emulator.")
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.top, 12)
+                        Text("An experimental Windows ARM64 emulator.").foregroundStyle(.secondary)
+                    }.padding(.top, 4)
+
                     machineCard
-                    DeviceHealthCard(vm: vm)
-                    Button { downloadCenter = true } label: {
-                        Label("Downloads & JIT setup", systemImage: "arrow.down.circle.fill")
-                            .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
-                    }.buttonStyle(.bordered)
-                    VStack(alignment: .leading, spacing: 16) {
-                        Label("Before you start", systemImage: "checklist").font(.headline)
-                        readinessRow("Windows disk", detail: vm.machineReady ? "Machine files found — boot not yet verified" : "Continue setup: one Windows disk is required, not both formats", ready: vm.machineReady)
-                        readinessRow("JIT access", detail: vm.isJITLive ? "Executable mapping available" : "Enable JIT with a compatible debugger", ready: vm.isJITLive)
-                        Text("Windows and firmware are not included. Device compatibility, boot time, and performance are not yet verified for this Lintel build.")
-                            .font(.footnote).foregroundStyle(.secondary)
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Your setup").font(.title3.bold())
+                                Text("One step at a time.").font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text("\(completeSteps) / 3").font(.subheadline.monospacedDigit().bold()).foregroundStyle(.secondary)
+                        }
+                        ProgressView(value: Double(completeSteps), total: 3)
+                            .accessibilityLabel("Setup progress").accessibilityValue("\(completeSteps) of 3 steps ready")
+                        setupRow(icon: "internaldrive", title: "Windows disk", detail: hasDisk ? "Disk found · boot not verified" : "Import one .hvsparse or .img", ready: hasDisk) { setup = true }
+                            .disabled(vm.isVMRunning || vm.isUnpacking || machineBusy)
+                        setupRow(icon: "cpu", title: "Firmware", detail: hasFirmware ? "Both firmware files found" : "Download the missing files", ready: hasFirmware) { setup = true }
+                            .disabled(vm.isVMRunning || vm.isUnpacking || machineBusy)
+                        setupRow(icon: "bolt.fill", title: "JIT acceleration", detail: vm.isJITLive ? "Execution self-test passed" : "Pair and enable before starting", ready: vm.isJITLive) { jitSetup = true }
                     }
-                    .padding(20).background(.background, in: RoundedRectangle(cornerRadius: 16))
+                    .padding(20).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
+
                     HStack(spacing: 12) {
-                        Image(systemName: "hand.raised").foregroundStyle(.secondary)
-                        Text("Machine files stay on this device unless you share them. Downloads contact their source servers; Safari handoff and microphone sharing are off by default.")
-                            .font(.footnote).foregroundStyle(.secondary)
+                        Button { downloadCenter = true } label: {
+                            Label("Downloads", systemImage: "arrow.down.circle")
+                                .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 48)
+                        }.buttonStyle(.bordered)
+                        Button { settings = true } label: {
+                            Label("Settings", systemImage: "slider.horizontal.3")
+                                .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 48)
+                        }.buttonStyle(.bordered)
                     }
-                    Text("Built on WindowsiOS, Henge, and Husk. GPL-2.0-or-later.")
+                    DisclosureGroup("Device details") { DeviceHealthCard(vm: vm).padding(.top, 8) }
+                        .font(.subheadline.weight(.medium))
+                    Text("Windows is not included. Compatibility and boot depend on your device and have not been verified for this build.")
                         .font(.footnote).foregroundStyle(.secondary)
-                }
-                .padding(24).frame(maxWidth: 760)
-                .frame(maxWidth: .infinity)
+                    Text("Built on WindowsiOS, Henge, and Husk · GPL-2.0-or-later")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.padding(.horizontal, 20).padding(.vertical, 20).frame(maxWidth: 760).frame(maxWidth: .infinity)
             }
             .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("Lintel")
+            .navigationTitle("Lintel").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { settings = true } label: { Image(systemName: "gearshape").frame(minWidth: 44, minHeight: 44) }
                         .accessibilityLabel("Settings")
                 }
             }
-            .sheet(isPresented: $setup, onDismiss: vm.syncFromBridge) { GuidedMachineSetup(vm: vm) }
-            .sheet(isPresented: $settings) { LintelSettings(vm: vm) }
-            .sheet(isPresented: $downloadCenter, onDismiss: vm.syncFromBridge) { SetupCenterSheet(vm: vm) }
-            .fullScreenCover(isPresented: $session) { LintelSession(vm: vm) }
+            .onAppear { refresh() }
+            .onChange(of: phase) { _, value in if value == .active { refresh() } }
+            .sheet(isPresented: $setup, onDismiss: refresh) { GuidedMachineSetup(vm: vm) }
+            .sheet(isPresented: $settings, onDismiss: refresh) { LintelSettings(vm: vm) }
+            .sheet(isPresented: $downloadCenter, onDismiss: refresh) { SetupCenterSheet(vm: vm) }
+            .sheet(isPresented: $jitSetup, onDismiss: refresh) {
+                NavigationStack {
+                    JITSetup(vm: vm)
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { jitSetup = false } } }
+                }
+            }
+            .fullScreenCover(isPresented: $session, onDismiss: refresh) { LintelSession(vm: vm) }
         }
     }
 
     private var machineCard: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack(alignment: .top, spacing: 16) {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .top, spacing: 14) {
                 Image(systemName: "desktopcomputer")
-                    .font(.system(size: 32)).foregroundStyle(.blue)
-                    .frame(width: 64, height: 64)
-                    .background(.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Windows 11").font(.title2.bold())
-                    Text("ARM64 · UEFI · NVMe").font(.subheadline).foregroundStyle(.secondary)
-                    Label(vm.isVMRunning ? "Session running" : vm.machineReady ? "Machine imported" : "Setup needed",
-                          systemImage: vm.isVMRunning ? "circle.fill" : "circle")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    .font(.system(size: 28, weight: .medium)).foregroundStyle(.white)
+                    .frame(width: 58, height: 58)
+                    .background(.white.opacity(0.13), in: RoundedRectangle(cornerRadius: 16))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("WINDOWS ARM64").font(.caption.bold()).tracking(1).foregroundStyle(.white.opacity(0.8))
+                    Text("Windows 11").font(.title2.bold()).foregroundStyle(.white)
+                    Text(vm.isVMRunning ? "Session running" : vm.isUnpacking ? "Preparing disk" : "Personal machine")
+                        .font(.subheadline).foregroundStyle(.white.opacity(0.8))
                 }
                 Spacer(minLength: 0)
             }
+            Text(heroDetail).font(.subheadline).foregroundStyle(.white.opacity(0.94))
+                .fixedSize(horizontal: false, vertical: true)
             if vm.isUnpacking {
-                ProgressView("Preparing disk…", value: vm.unpackProgress)
+                ProgressView(value: vm.unpackProgress).tint(.white)
+                    .accessibilityLabel("Disk preparation")
             }
-            Text(vm.vmStatusText).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
-            if let error = vm.configurationError { Text(error).font(.footnote).foregroundStyle(.red) }
-            Button {
-                if vm.machineReady {
-                    session = true
-                } else { setup = true }
-            } label: {
-                Label(vm.isVMRunning ? "Return to Windows" : vm.machineReady ? "Open machine" : "Set up Windows",
-                      systemImage: vm.isVMRunning ? "arrow.up.right" : vm.machineReady ? "play.fill" : "plus")
-                    .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+            Button(action: nextAction) {
+                Label(nextTitle, systemImage: vm.isVMRunning ? "arrow.up.right" : "arrow.right")
+                    .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
             }
-            .buttonStyle(.borderedProminent)
-            Button("Manage machine files") { setup = true }
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .disabled(vm.isVMRunning || vm.isUnpacking)
+            .buttonStyle(.borderedProminent).tint(Color(red: 0.12, green: 0.40, blue: 0.90))
+            .disabled(machineBusy && !vm.isVMRunning && !vm.isUnpacking)
+            if let error = vm.configurationError {
+                Text(error).font(.footnote).foregroundStyle(.white).textSelection(.enabled)
+            }
         }
-        .padding(24).background(.background, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(.primary.opacity(0.08)))
+        .padding(22)
+        .background(LinearGradient(colors: [Color(red: 0.08, green: 0.16, blue: 0.34), Color(red: 0.12, green: 0.27, blue: 0.52)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 24))
     }
 
-    private func readinessRow(_ title: String, detail: String, ready: Bool) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: ready ? "checkmark.circle.fill" : "circle.dashed")
-                .foregroundStyle(ready ? Color.green : Color.secondary)
-                .accessibilityLabel(ready ? "Ready" : "Not ready")
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.subheadline.bold())
-                Text(detail).font(.footnote).foregroundStyle(.secondary)
-            }
+    private func setupRow(icon: String, title: String, detail: String, ready: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon).font(.body.weight(.semibold)).foregroundStyle(.blue)
+                    .frame(width: 42, height: 42).background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.subheadline.bold()).foregroundStyle(.primary)
+                    Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: ready ? "checkmark.circle.fill" : "chevron.right")
+                    .foregroundStyle(ready ? Color.green : Color.secondary).accessibilityHidden(true)
+            }.frame(maxWidth: .infinity, minHeight: 54, alignment: .leading).contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityHint(ready ? "Ready. Double tap for details." : "Double tap to set up.")
     }
 }
 
@@ -301,11 +359,13 @@ struct LintelSession: View {
                         ScrollView {
                             VStack(spacing: 16) {
                                 Image(systemName: "desktopcomputer").font(.system(size: 40)).foregroundStyle(.blue)
-                                Text("Ready when you are.").font(.title2.bold())
+                                Text(vm.isUnpacking ? "Preparing your disk" : (vm.configurationError != nil || vm.vmStatusText.lowercased().contains("error") ? "Windows couldn’t start" : "Windows 11"))
+                                    .font(.title2.bold()).multilineTextAlignment(.center)
                                 Text(vm.vmStatusText).font(.callout).multilineTextAlignment(.center).textSelection(.enabled)
                                 if let error = vm.configurationError { Text(error).font(.callout).foregroundStyle(.orange) }
                                 if vm.isUnpacking {
-                                    ProgressView(value: vm.unpackProgress)
+                                    ProgressView("Preparing disk…", value: vm.unpackProgress)
+                                    Text("Keep Lintel open while the disk is prepared.").font(.footnote).foregroundStyle(.secondary)
                                 } else {
                                     Button("Start Windows", systemImage: "play.fill") { vm.startOrRetry() }
                                         .buttonStyle(.borderedProminent).controlSize(.large).disabled(!vm.machineReady || !vm.isJITLive || RuntimeDownloads.shared.isBusy)
