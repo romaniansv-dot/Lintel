@@ -11,6 +11,7 @@ struct GuidedMachineSetup: View {
     @State private var selectedISO: ISOSelection?
     @State private var importing = false
     @State private var progress = 0.0
+    @State private var importBytes = ""
     @State private var message = ""
     @State private var importTask: Task<Void, Never>?
     private let importer = MachineImporter()
@@ -62,11 +63,12 @@ struct GuidedMachineSetup: View {
                     }
                     if importing {
                         ProgressView("Importing · \(Int(progress * 100))%", value: progress)
+                        if !importBytes.isEmpty { Text(importBytes).font(.footnote).foregroundStyle(.secondary) }
                         Button("Cancel import", role: .destructive) { importTask?.cancel() }.frame(minHeight: 44)
                     }
                     if !message.isEmpty { Text(message).textSelection(.enabled) }
                     DeviceHealthCard(vm: vm)
-                    Text("Keep Lintel open during imports. Completed files are kept; incomplete copies are removed. Existing files are never overwritten.").font(.footnote).foregroundStyle(.secondary)
+                    Text("Keep Lintel open during imports. Importing copies the file and needs roughly its size in additional free storage; unpacking Windows later needs more. Completed files are kept. Existing files are never overwritten.").font(.footnote).foregroundStyle(.secondary)
                     ShareLink(item: MachineDiagnostics.report(vm: vm)) { Label("Share setup report", systemImage: "square.and.arrow.up").frame(minHeight: 44) }
                     if count == 3 { Button("Done — open the machine") { dismiss() }.buttonStyle(.borderedProminent).frame(minHeight: 44) }
                 }.padding(24).frame(maxWidth: 760).frame(maxWidth: .infinity)
@@ -84,12 +86,17 @@ struct GuidedMachineSetup: View {
                 case .success(let urls):
                     if urls.count == 1, let file = urls.first, file.pathExtension.lowercased() == "iso" { selectedISO = ISOSelection(url: file); return }
                     if urls.contains(where: { $0.pathExtension.lowercased() == "iso" }) { message = "Import one ISO at a time, separately from prepared machine files."; return }
-                    importing = true; vm.isImportingMachine = true; progress = 0; message = ""
+                    importing = true; vm.isImportingMachine = true; progress = 0; importBytes = ""; message = ""
                     importTask = Task {
                         defer { importing = false; vm.isImportingMachine = false; refresh() }
                         do {
                             let n = try await importer.importFiles(urls) { _, done, total in
-                                Task { @MainActor in progress = total > 0 ? Double(done) / Double(total) : 0 }
+                                Task { @MainActor in
+                                    progress = total > 0 ? Double(done) / Double(total) : 0
+                                    let copied = ByteCountFormatter.string(fromByteCount: done, countStyle: .file)
+                                    let size = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+                                    importBytes = "Copied \(copied) of \(size)"
+                                }
                             }
                             message = "Imported \(n) file(s). Supported disk filenames were normalized automatically."
                         } catch is CancellationError { message = "Import cancelled. Completed files are kept; incomplete output was removed." }

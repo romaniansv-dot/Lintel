@@ -66,6 +66,19 @@ struct MachineImportTests {
             try writer.write(contentsOf: payload)
         }
         try writeUInt64(0); try writeUInt64(0); try writer.close()
+        // Simulate an iPhone with insufficient space before copying a packed image.
+        let noSpaceDestination = root.appendingPathComponent("no-space")
+        let noSpaceImporter = MachineImporter(destination: noSpaceDestination, availableCapacity: { _ in 1 })
+        do { _ = try await noSpaceImporter.importFiles([packed]); throw TestFailure(message: "Low storage was not rejected") }
+        catch MachineImporter.ImportError.insufficientSpace(_, _) { }
+        try check(FileManager.default.fileExists(atPath: packed.path), "Low-storage error preserves source")
+        let noSpaceLeftovers = (try? FileManager.default.contentsOfDirectory(atPath: noSpaceDestination.path)) ?? []
+        try check(noSpaceLeftovers.isEmpty, "Low-storage error creates no staging file")
+        let full = NSError(domain: NSPOSIXErrorDomain, code: 28)
+        let wrappedFull = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError, userInfo: [NSUnderlyingErrorKey: full])
+        try check(MachineImporter.isOutOfSpace(full), "Recognize POSIX out-of-space")
+        try check(MachineImporter.isOutOfSpace(wrappedFull), "Recognize wrapped out-of-space")
+        try check(!MachineImporter.isOutOfSpace(NSError(domain: NSPOSIXErrorDomain, code: 13)), "Do not misclassify other errors")
         let packedDestination = root.appendingPathComponent("packed-machine")
         let packedImporter = MachineImporter(destination: packedDestination)
         let packedCount = try await packedImporter.importFiles([packed])

@@ -32,18 +32,39 @@ enum MachineFiles {
 
 actor MachineImporter {
     enum ImportError: LocalizedError {
-        case unsupported(String), exists(String), invalid(String), busy
+        case unsupported(String), exists(String), invalid(String), insufficientSpace(String, Int64), busy
         var errorDescription: String? {
             switch self {
             case .unsupported(let name): return "\(name) is not supported. Choose code.fd, vars.fd, windows11.img, or windows11.hvsparse. ISO and VHDX files must be provisioned on a Mac first."
             case .exists(let name): return "\(name) already exists. Nothing was overwritten. Manage backups and replacements in Files while Lintel is closed."
             case .invalid(let name): return "\(name) is not a valid-size regular file for this machine."
+            case .insufficientSpace(let name, let size):
+                let needed = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+                return "Not enough device storage to import \(name). The copy needs about \(needed) of additional free space. Free space and try again; the original file was not changed. More space is also needed later to unpack Windows."
             case .busy: return "Wait for the current import to finish."
             }
         }
     }
     private let directory: URL
-    init(destination: URL = MachineFiles.directory) { directory = destination }
+    private let availableCapacity: @Sendable (URL) -> Int64?
+    init(destination: URL = MachineFiles.directory,
+         availableCapacity: @escaping @Sendable (URL) -> Int64? = { url in
+             try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
+         }) {
+        directory = destination
+        self.availableCapacity = availableCapacity
+    }
+    static func isOutOfSpace(_ error: Error) -> Bool {
+        var current: NSError? = error as NSError
+        // Foundation may wrap an underlying POSIX ENOSPC in a Cocoa error.
+        for _ in 0..<4 {
+            guard let value = current else { return false }
+            if (value.domain == NSCocoaErrorDomain && value.code == NSFileWriteOutOfSpaceError) ||
+               (value.domain == NSPOSIXErrorDomain && value.code == 28) { return true }
+            current = value.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
     private var importing = false
     static func destinationName(for source: URL) -> String? {
         let name = source.lastPathComponent.lowercased()
@@ -95,10 +116,20 @@ actor MachineImporter {
                 let logical = header.dropFirst(8).enumerated().reduce(UInt64(0)) { $0 | UInt64($1.element) << ($1.offset * 8) }
                 guard logical >= 67_108_864 && logical <= 549_755_813_888 else { throw ImportError.invalid(name) }
             }
+            // Internal downloads are already staged in our container. Publish directly:
+            // if this fails, never delete the only copy via staging cleanup.
+            if moveFiles {
+                try Task.checkCancellation()
+                try fm.moveItem(at: source, to: directory.appendingPathComponent(name))
+                copied += 1
+                continue
+            }
+            if let free = availableCapacity(directory), free >= 0, size > free {
+                throw ImportError.insufficientSpace(name, size)
+            }
             let stage = directory.appendingPathComponent(".import-\(UUID().uuidString)")
             defer { try? fm.removeItem(at: stage) }
-            if moveFiles { try fm.moveItem(at: source, to: stage) }
-            else {
+            do {
                 let input = try FileHandle(forReadingFrom: source)
                 defer { try? input.close() }
                 guard fm.createFile(atPath: stage.path, contents: nil) else { throw ImportError.invalid(name) }
@@ -129,6 +160,9 @@ actor MachineImporter {
                 guard transferred == size else { throw ImportError.invalid(name) }
                 try output.synchronize()
                 try Task.checkCancellation()
+            } catch {
+                if Self.isOutOfSpace(error) { throw ImportError.insufficientSpace(name, size) }
+                throw error
             }
             // moveItem fails if the destination appeared during the copy.
             try fm.moveItem(at: stage, to: directory.appendingPathComponent(name))
