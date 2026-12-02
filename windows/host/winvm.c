@@ -160,7 +160,7 @@ int hv_winvm_create(const HvWinVmConfig *c, char *err, size_t errlen) {
         d0_ptr = &disk0;
     }
     if (c->disk1 && *c->disk1) {
-        if (hv_disk_open(&disk1, c->disk1, 0, 1) != 0)
+        if (hv_disk_open(&disk1, c->disk1, 0, c->disk1_writable ? 0 : 1) != 0)
             return fail(err, errlen, "Cannot open secondary/installer disk image.");
         d1_ptr = &disk1;
     }
@@ -278,6 +278,7 @@ int hv_winvm_run_cpu0(void) {
             /* Reset the NVMe controller state as well as its PCIe transport. */
             hv_nvme_system_reset(board.nvme0);
             hv_nvme_system_reset(board.nvme1);
+            hv_xhci_system_reset(board.usb);
             /* Reset GIC, ITS, PCIe, and pflash state for warm reboot */
             if (board.gic) {
                 pthread_mutex_lock(&board.gic->mu);

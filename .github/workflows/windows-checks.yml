@@ -38,6 +38,8 @@ jobs:
           FLAGS="-std=c11 -Wall -Wextra -ffunction-sections -fdata-sections -I/tmp/lintel-compat -Iwindows/core -Iwindows/host -Iwindows/devices"
           cc $FLAGS windows/devices/nvme.c windows/tests/test_nvme_reset.c -Wl,--gc-sections -pthread -o /tmp/lintel-nvme-reset
           /tmp/lintel-nvme-reset
+          cc $FLAGS -D_POSIX_C_SOURCE=200809L windows/devices/xhci.c windows/tests/test_xhci_input.c -Wl,--gc-sections -pthread -o /tmp/lintel-xhci-input
+          /tmp/lintel-xhci-input
           cc $FLAGS -D_XOPEN_SOURCE=700 -DF_BARRIERFSYNC=0xdead windows/host/disk.c windows/tests/test_disk_flush.c -Wl,--gc-sections -Wl,--wrap=fsync -pthread -o /tmp/lintel-disk-flush
           /tmp/lintel-disk-flush
   swift-parse:

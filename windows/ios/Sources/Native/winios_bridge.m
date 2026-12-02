@@ -436,7 +436,21 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     NSString *varsPath = [dir stringByAppendingPathComponent:@"vars.fd"];
     NSString *diskPath = [dir stringByAppendingPathComponent:@"windows11.img"];
     NSString *driverPath = [dir stringByAppendingPathComponent:@"network-drivers.img"];
-    BOOL hasDriverDisk = [[NSFileManager defaultManager] fileExistsAtPath:driverPath];
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    BOOL hasDriverDisk = [fileManager fileExistsAtPath:driverPath];
+    /* Never let Windows write to the imported image. Give it a fresh, writable
+       temporary copy so it can mount FAT media and update volume metadata. */
+    NSString *driverWorkPath = nil;
+    if (hasDriverDisk) {
+        NSString *name = [NSString stringWithFormat:@"lintel-net-%@.img", NSUUID.UUID.UUIDString];
+        driverWorkPath = [NSTemporaryDirectory() stringByAppendingPathComponent:name];
+        NSError *copyError = nil;
+        if (![fileManager copyItemAtPath:driverPath toPath:driverWorkPath error:&copyError]) {
+            _vmStatus = [NSString stringWithFormat:@"Could not prepare the network driver disk: %@", copyError.localizedDescription];
+            [self notifyChanged];
+            return;
+        }
+    }
 
     _configuredRamMB = ramMB;
     _configuredCPUs = _requestedCPUs;
@@ -445,7 +459,7 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         .code_fd = codePath.fileSystemRepresentation,
         .vars_fd = varsPath.fileSystemRepresentation,
         .disk0 = diskPath.fileSystemRepresentation,
-        .disk1 = hasDriverDisk ? driverPath.fileSystemRepresentation : NULL,
+        .disk1 = driverWorkPath ? driverWorkPath.fileSystemRepresentation : NULL,
         .share_dir = sharedDir.fileSystemRepresentation,
         .share_sock = shareSock.fileSystemRepresentation,
         .ncpus = _configuredCPUs,
@@ -458,12 +472,16 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         .enable_sound = 1,
         .log = 0,
         .stats_interval = 0,
+        .disk1_writable = driverWorkPath ? 1 : 0,
     };
 
     _creating = YES;
     _hasStarted = YES; // The upstream engine does not yet support safe reinitialization.
     char err[256] = {0};
-    if (hv_winvm_create(&cfg, err, sizeof err) != 0) {
+    int createResult = hv_winvm_create(&cfg, err, sizeof err);
+    /* The engine has opened the file; unlinking leaves its open fd usable. */
+    if (driverWorkPath) [fileManager removeItemAtPath:driverWorkPath error:nil];
+    if (createResult != 0) {
         _creating = NO;
         _vmStatus = [NSString stringWithFormat:@"VM create failed: %s. Reopen Lintel before retrying.", err];
         dispatch_async(_diagQueue, ^{ [self writeDiagnosticsSnapshot]; });
