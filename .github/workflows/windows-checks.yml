@@ -61,6 +61,8 @@ jobs:
           "$RUNNER_TEMP/home-tests"
           xcrun swiftc -swift-version 5 -parse-as-library windows/ios/Sources/WindowsKeyboardCore.swift windows/tests/WindowsKeyboardCoreTests.swift -o "$RUNNER_TEMP/keyboard-tests"
           "$RUNNER_TEMP/keyboard-tests"
+          xcrun swiftc -swift-version 5 -parse-as-library windows/ios/Sources/SessionPresentation.swift windows/tests/SessionPresentationTests.swift -o "$RUNNER_TEMP/presentation-tests"
+          "$RUNNER_TEMP/presentation-tests"
           xcrun swiftc -swift-version 5 -parse-as-library windows/ios/Sources/ISOFileWork.swift windows/tests/ISOFileTests.swift -o "$RUNNER_TEMP/iso-tests"
           "$RUNNER_TEMP/iso-tests"
       - name: Verify Xcode generation

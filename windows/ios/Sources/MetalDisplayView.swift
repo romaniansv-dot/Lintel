@@ -53,15 +53,21 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
         let threeFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleThreeFingerTap(_:)))
         threeFingerTap.numberOfTouchesRequired = 3
         addGestureRecognizer(threeFingerTap)
+        // A three-finger controls gesture must never also click inside Windows.
+        singleTap.require(toFail: twoFingerTap)
+        singleTap.require(toFail: threeFingerTap)
+        twoFingerTap.require(toFail: threeFingerTap)
 
         let dragPan = UIPanGestureRecognizer(target: self, action: #selector(handleOneFingerPan(_:)))
         dragPan.minimumNumberOfTouches = 1
         dragPan.maximumNumberOfTouches = 1
+        dragPan.require(toFail: threeFingerTap)
         addGestureRecognizer(dragPan)
 
         let scrollPan = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerScroll(_:)))
         scrollPan.minimumNumberOfTouches = 2
         scrollPan.maximumNumberOfTouches = 2
+        scrollPan.require(toFail: threeFingerTap)
         if #available(iOS 13.4, *) {
             scrollPan.allowedScrollTypesMask = .all
         }
@@ -70,6 +76,7 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
         longPress.minimumPressDuration = 0.45
         longPress.allowableMovement = 12
+        longPress.require(toFail: threeFingerTap)
         addGestureRecognizer(longPress)
 
         if #available(iOS 13.4, *) {

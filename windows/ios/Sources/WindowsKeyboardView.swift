@@ -113,7 +113,7 @@ struct WindowsKeyboardPanel: View {
                 }.padding(.horizontal, 8).padding(.bottom, 8)
             }
         }
-        .background(.regularMaterial)
+        .lintelGlass(radius: 18)
     }
 
     private func keyButton(_ key: WindowsKey) -> some View {

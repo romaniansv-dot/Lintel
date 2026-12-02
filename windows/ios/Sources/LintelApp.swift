@@ -79,7 +79,7 @@ struct LintelHome: View {
                             .disabled(vm.isVMRunning || vm.isUnpacking || machineBusy)
                         setupRow(icon: "bolt.fill", title: "JIT acceleration", detail: vm.isJITLive ? "Execution self-test passed" : "Pair and enable before starting", ready: vm.isJITLive) { jitSetup = true }
                     }
-                    .padding(20).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
+                    .padding(20).lintelGlass(radius: 22)
 
                     HStack(spacing: 12) {
                         Button { downloadCenter = true } label: {
@@ -347,6 +347,7 @@ struct LintelSession: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var keyboard = WindowsKeyboardController()
     @State private var showWindowsKeyboard = false
+    @State private var presentation = SessionPresentation()
     @State private var confirmStop = false
     @State private var showSetup = false
     @State private var showJIT = false
@@ -355,6 +356,7 @@ struct LintelSession: View {
         GeometryReader { geometry in
             let laptop = vm.isLaptopLayoutActive(for: geometry.size)
             VStack(spacing: 0) {
+                if !presentation.fullscreen || presentation.controlsVisible {
                 HStack {
                     Button { dismiss() } label: { Image(systemName: "chevron.down").frame(width: 44, height: 44) }
                         .accessibilityLabel("Back to library; keep session running")
@@ -365,6 +367,12 @@ struct LintelSession: View {
                     }
                     Spacer()
                     Menu {
+                        Button(presentation.fullscreen ? "Exit fullscreen" : "Enter fullscreen", systemImage: presentation.fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+                            presentation.setFullscreen(!presentation.fullscreen)
+                        }.disabled(!vm.isVMRunning)
+                        if presentation.displayConnected {
+                            Label("External display detected", systemImage: "tv")
+                        }
                         Button("Switch layout", systemImage: "laptopcomputer") { vm.cyclePostureMode(viewportSize: geometry.size) }
                         Button(vm.trackpadMode ? "Use direct touch" : "Use trackpad", systemImage: "hand.draw") { vm.trackpadMode.toggle() }
                         Button(vm.systemKeyboardVisible ? "Hide iOS keyboard" : "Show iOS keyboard", systemImage: "keyboard") { toggleNativeKeyboard() }.disabled(!vm.isVMRunning)
@@ -375,15 +383,30 @@ struct LintelSession: View {
                         Button("Force stop…", role: .destructive) { confirmStop = true }.disabled(!vm.isVMRunning)
                     } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
                         .accessibilityLabel("Session controls")
-                }.padding(.horizontal, 12).background(.bar)
+                }.padding(.horizontal, 12).lintelGlass(radius: 16)
+                }
 
                 ZStack {
                     Color.black
                     MetalDisplayView(trackpadMode: $vm.trackpadMode, rightClickArmed: $vm.rightClickArmed,
                                      keyboardVisible: $vm.systemKeyboardVisible,
-                                     onThreeFingerTap: { vm.controlBarVisible.toggle() },
+                                     onThreeFingerTap: { presentation.toggleControls() },
                                      onTextInput: { keyboard.type($0) },
                                      onDeleteInput: { keyboard.key(0x2a) })
+                    if vm.isVMRunning && presentation.fullscreen && !presentation.controlsVisible {
+                        VStack {
+                            HStack {
+                                Spacer()
+                                Button { presentation.revealControls() } label: {
+                                    Image(systemName: "ellipsis").font(.headline).frame(width: 44, height: 44)
+                                }
+                                .lintelGlass(radius: 22)
+                                .accessibilityLabel("Show session controls")
+                                .accessibilityHint("You can also tap the display with three fingers.")
+                            }
+                            Spacer()
+                        }.padding(.horizontal, 12).padding(.top, geometry.size.height > geometry.size.width ? 44 : 12).padding(.bottom, 12)
+                    }
                     if !vm.isVMRunning {
                         ScrollView {
                             VStack(spacing: 16) {
@@ -427,9 +450,11 @@ struct LintelSession: View {
                                 Text(notice).font(.caption).foregroundStyle(.orange).padding(.horizontal, 8)
                             }
                         }.background(.bar)
-                    } else if laptop && geometry.size.width >= 600 {
+                    } else if laptop && geometry.size.width >= 600 && !presentation.fullscreen {
                         LaptopDeckView(vm: vm).frame(height: min(360, geometry.size.height * 0.44))
                     }
+                    if !presentation.fullscreen || presentation.controlsVisible {
+                    ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         Button("Esc") { keyboard.key(0x29) }.frame(minWidth: 38, minHeight: 44)
                         Button { toggleNativeKeyboard() } label: { Label("iOS", systemImage: "keyboard") }
@@ -438,17 +463,31 @@ struct LintelSession: View {
                             .frame(minHeight: 44).accessibilityLabel("Toggle Windows keyboard")
                         Spacer(minLength: 0)
                         Button(vm.trackpadMode ? "Trackpad" : "Touch") { vm.trackpadMode.toggle() }.frame(minHeight: 44)
-                    }.font(.subheadline).padding(.horizontal, 12).background(.bar)
+                        if presentation.fullscreen {
+                            Button("Hide") { presentation.toggleControls() }.frame(minHeight: 44)
+                                .accessibilityLabel("Hide session controls")
+                        }
+                    }.font(.subheadline).frame(minWidth: max(0, geometry.size.width - 24)).padding(.horizontal, 12)
+                    }.lintelGlass(radius: 16)
+                    }
                 }
             }
-            .onAppear { WinIOSBridge.shared.updateScreenSize(geometry.size, scale: UIScreen.main.scale) }
+            .onAppear {
+                WinIOSBridge.shared.updateScreenSize(geometry.size, scale: UIScreen.main.scale)
+                refreshExternalDisplay()
+            }
             .onChange(of: geometry.size) { _, size in WinIOSBridge.shared.updateScreenSize(size, scale: UIScreen.main.scale) }
         }
+        .ignoresSafeArea(presentation.fullscreen && !presentation.controlsVisible ? .container : [], edges: .all)
+        .statusBarHidden(presentation.fullscreen)
         .preferredColorScheme(.dark)
         .onDisappear { keyboard.reset(); vm.systemKeyboardVisible = false }
         .onChange(of: vm.isVMRunning) { _, running in
-            if !running { keyboard.reset(); showWindowsKeyboard = false; vm.systemKeyboardVisible = false }
+            if running { presentation.sessionStarted() }
+            else { keyboard.reset(); showWindowsKeyboard = false; vm.systemKeyboardVisible = false; presentation.sessionStopped() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIScreen.didConnectNotification)) { _ in refreshExternalDisplay() }
+        .onReceive(NotificationCenter.default.publisher(for: UIScreen.didDisconnectNotification)) { _ in refreshExternalDisplay() }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { keyboard.reset(); vm.systemKeyboardVisible = false }
         }
@@ -471,6 +510,10 @@ struct LintelSession: View {
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showJIT = false } } }
             }
         }
+    }
+    private func refreshExternalDisplay() {
+        let connected = UIScreen.screens.contains { $0 != UIScreen.main }
+        presentation.externalDisplayChanged(connected, running: vm.isVMRunning)
     }
     private func toggleNativeKeyboard() {
         showWindowsKeyboard = false
