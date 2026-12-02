@@ -36,29 +36,17 @@ struct LintelHome: View {
     private var hasDisk: Bool { entries.contains { !$0.name.hasSuffix(".fd") && $0.present } }
     private var completeSteps: Int { (hasDisk ? 1 : 0) + (hasFirmware ? 1 : 0) + (vm.isJITLive ? 1 : 0) }
     private var machineBusy: Bool { vm.isImportingMachine || downloads.isBusy }
-    private var nextTitle: String {
-        if vm.isVMRunning { return "Return to Windows" }
-        if vm.isUnpacking { return "View disk preparation" }
-        if !hasDisk { return "Import a Windows disk" }
-        if !hasFirmware || !vm.machineReady { return "Continue setup" }
-        if !vm.isJITLive { return "Set up JIT" }
-        return "Open Windows"
-    }
-    private var heroDetail: String {
-        if vm.isVMRunning { return "Your session is running." }
-        if vm.isUnpacking { return "Your Windows disk is being prepared. Keep Lintel open." }
-        if !hasDisk { return "Start with your prepared Windows .hvsparse or .img file." }
-        if !hasFirmware { return "Your disk is here. Add the missing firmware next." }
-        if !vm.machineReady { return "Check your machine files before starting." }
-        if !vm.isJITLive { return "Your files are here. Enable JIT to continue." }
-        return "Files and JIT are ready. Windows boot has not been verified yet."
+    private var destination: HomeNextAction {
+        HomeNextAction.choose(running: vm.isVMRunning, unpacking: vm.isUnpacking, disk: hasDisk,
+                              firmware: hasFirmware, machineReady: vm.machineReady, jit: vm.isJITLive)
     }
     private func refresh() { entries = MachineFiles.inventory(); vm.syncFromBridge() }
-    private func nextAction() {
-        if vm.isVMRunning || vm.isUnpacking { session = true }
-        else if !hasDisk || !hasFirmware || !vm.machineReady { setup = true }
-        else if !vm.isJITLive { jitSetup = true }
-        else { session = true }
+    private func performNextAction() {
+        switch destination {
+        case .returnToWindows, .viewPreparation, .openWindows: session = true
+        case .importDisk, .continueSetup: setup = true
+        case .setUpJIT: jitSetup = true
+        }
     }
 
     var body: some View {
@@ -150,20 +138,22 @@ struct LintelHome: View {
                 }
                 Spacer(minLength: 0)
             }
-            Text(heroDetail).font(.subheadline).foregroundStyle(.white.opacity(0.94))
+            Text(destination.detail(firmware: hasFirmware)).font(.subheadline).foregroundStyle(.white.opacity(0.94))
                 .fixedSize(horizontal: false, vertical: true)
             if vm.isUnpacking {
                 ProgressView(value: vm.unpackProgress).tint(.white)
                     .accessibilityLabel("Disk preparation")
             }
-            Button(action: nextAction) {
-                Label(nextTitle, systemImage: vm.isVMRunning ? "arrow.up.right" : "arrow.right")
+            Button(action: performNextAction) {
+                Label(destination.title, systemImage: vm.isVMRunning ? "arrow.up.right" : "arrow.right")
                     .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
             }
             .buttonStyle(.borderedProminent).tint(Color(red: 0.12, green: 0.40, blue: 0.90))
             .disabled(machineBusy && !vm.isVMRunning && !vm.isUnpacking)
             if let error = vm.configurationError {
                 Text(error).font(.footnote).foregroundStyle(.white).textSelection(.enabled)
+            } else if !vm.isVMRunning && !vm.isUnpacking && vm.vmStatusText != "Ready to set up" {
+                Text(vm.vmStatusText).font(.footnote).foregroundStyle(.white).textSelection(.enabled)
             }
         }
         .padding(22)
@@ -311,7 +301,7 @@ struct LintelSettings: View {
                     Text("Diagnostics may contain device and runtime details. Review before sharing.").font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("About") {
-                    Text("Lintel 0.3 · Guided machine setup")
+                    Text("Lintel \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown") · Guided machine setup")
                     Text("WindowsiOS by Ammaar Reshi; Henge and Husk by Leviidev; upstream contributors. GPL-2.0-or-later. See THIRD_PARTY_NOTICES.md for full notices.").font(.footnote)
                 }
             }
@@ -325,6 +315,9 @@ struct LintelSession: View {
     @ObservedObject var vm: VMViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var confirmStop = false
+    @State private var showSetup = false
+    @State private var showJIT = false
+    @State private var showSettings = false
     var body: some View {
         GeometryReader { geometry in
             let laptop = vm.isLaptopLayoutActive(for: geometry.size)
@@ -342,10 +335,10 @@ struct LintelSession: View {
                         Button("Switch layout", systemImage: "laptopcomputer") { vm.cyclePostureMode(viewportSize: geometry.size) }
                         Button(vm.trackpadMode ? "Use direct touch" : "Use trackpad", systemImage: "hand.draw") { vm.trackpadMode.toggle() }
                         Button("Show keyboard", systemImage: "keyboard") { vm.systemKeyboardVisible.toggle() }
-                        Button("Windows key") { WinIOSBridge.shared.sendWindowsKey() }
-                        Button("Ctrl–Alt–Delete") { WinIOSBridge.shared.sendCtrlAltDel() }
-                        Button("Request shutdown", systemImage: "power") { WinIOSBridge.shared.pressPowerButton() }
-                        Button("Force stop…", role: .destructive) { confirmStop = true }
+                        Button("Windows key") { WinIOSBridge.shared.sendWindowsKey() }.disabled(!vm.isVMRunning)
+                        Button("Ctrl–Alt–Delete") { WinIOSBridge.shared.sendCtrlAltDel() }.disabled(!vm.isVMRunning)
+                        Button("Request shutdown", systemImage: "power") { WinIOSBridge.shared.pressPowerButton() }.disabled(!vm.isVMRunning)
+                        Button("Force stop…", role: .destructive) { confirmStop = true }.disabled(!vm.isVMRunning)
                     } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
                         .accessibilityLabel("Session controls")
                 }.padding(.horizontal, 12).background(.bar)
@@ -359,7 +352,7 @@ struct LintelSession: View {
                         ScrollView {
                             VStack(spacing: 16) {
                                 Image(systemName: "desktopcomputer").font(.system(size: 40)).foregroundStyle(.blue)
-                                Text(vm.isUnpacking ? "Preparing your disk" : (vm.configurationError != nil || vm.vmStatusText.lowercased().contains("error") ? "Windows couldn’t start" : "Windows 11"))
+                                Text(vm.isUnpacking ? "Preparing your disk" : (vm.configurationError != nil ? "Check your setup" : "Windows 11"))
                                     .font(.title2.bold()).multilineTextAlignment(.center)
                                 Text(vm.vmStatusText).font(.callout).multilineTextAlignment(.center).textSelection(.enabled)
                                 if let error = vm.configurationError { Text(error).font(.callout).foregroundStyle(.orange) }
@@ -371,7 +364,10 @@ struct LintelSession: View {
                                         .buttonStyle(.borderedProminent).controlSize(.large).disabled(!vm.machineReady || !vm.isJITLive || RuntimeDownloads.shared.isBusy)
                                     if !vm.isJITLive {
                                         Button(vm.isWaitingForJIT ? "Waiting for JIT…" : "Enable JIT") { vm.enableSelectedJIT() }.disabled(vm.isWaitingForJIT).frame(minHeight: 44)
+                                        Button("JIT and pairing help", systemImage: "bolt") { showJIT = true }.frame(minHeight: 44)
                                     }
+                                    Button("Review Windows files", systemImage: "folder") { showSetup = true }.frame(minHeight: 44)
+                                    Button("Memory & settings", systemImage: "slider.horizontal.3") { showSettings = true }.frame(minHeight: 44)
                                 }
                                 Text(vm.jitStatusText).font(.footnote).textSelection(.enabled)
                                 if let error = vm.jitError { Text(error).font(.footnote).foregroundStyle(.orange) }
@@ -408,5 +404,13 @@ struct LintelSession: View {
                   primaryButton: .default(Text("Open")) { vm.activeSafariURL = item }, secondaryButton: .cancel())
         }
         .sheet(item: $vm.activeSafariURL) { item in SafariSheet(url: item.url) }
+        .sheet(isPresented: $showSetup, onDismiss: vm.syncFromBridge) { GuidedMachineSetup(vm: vm) }
+        .sheet(isPresented: $showSettings, onDismiss: vm.syncFromBridge) { LintelSettings(vm: vm) }
+        .sheet(isPresented: $showJIT, onDismiss: vm.syncFromBridge) {
+            NavigationStack {
+                JITSetup(vm: vm)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showJIT = false } } }
+            }
+        }
     }
 }
