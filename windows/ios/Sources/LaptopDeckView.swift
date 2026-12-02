@@ -697,12 +697,13 @@ struct LaptopDeckView: View {
     }
 
     private func sendModifiedTap(_ hid: UInt8) {
-        if ctrlLatched { WinIOSBridge.shared.sendKeyHid(0xe0, down: true) }
-        if altLatched  { WinIOSBridge.shared.sendKeyHid(0xe2, down: true) }
-        if winLatched  { WinIOSBridge.shared.sendKeyHid(0xe3, down: true) }
-        if shiftLatched { WinIOSBridge.shared.sendKeyHid(0xe1, down: true) }
-        WinIOSBridge.shared.tapKeyHid(hid)
-        releaseLatchedModifiers()
+        var modifiers: [NSNumber] = []
+        if ctrlLatched { modifiers.append(NSNumber(value: 0xe0)) }
+        if shiftLatched { modifiers.append(NSNumber(value: 0xe1)) }
+        if altLatched { modifiers.append(NSNumber(value: 0xe2)) }
+        if winLatched { modifiers.append(NSNumber(value: 0xe3)) }
+        ctrlLatched = false; shiftLatched = false; altLatched = false; winLatched = false
+        WinIOSBridge.shared.sendKeyCombo(withModifiers: modifiers, key: hid)
     }
 
     private func releaseLatchedModifiers() {
@@ -1032,6 +1033,10 @@ private struct SurfaceKeycapView: View {
             }
         }
         .scaleEffect(isPressed ? 0.96 : 1.0)
+        .onDisappear {
+            stopAutoRepeat()
+            if isPressed { isPressed = false; onKeyUp() }
+        }
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { _ in

@@ -12,6 +12,9 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
     var rightClickArmed: Bool = false
     var onRightClickConsumed: (() -> Void)?
     var onThreeFingerTap: (() -> Void)?
+    var onTextInput: ((String) -> Void)?
+    var onDeleteInput: (() -> Void)?
+    private var heldHardwareKeys: Set<UInt8> = []
 
     private var activeDragButtons: UInt8 = 0
     private var panLastPoint: CGPoint = .zero
@@ -80,6 +83,8 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
         updateDrawableScale()
         if window != nil {
             WinIOSBridge.shared.bindMetalLayer(metalLayer)
+        } else {
+            releaseHardwareKeys()
         }
     }
 
@@ -230,18 +235,24 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
     }
 
     // MARK: - Software & Hardware Keyboard (USB HID Page 0x07)
-
     override var canBecomeFirstResponder: Bool { true }
     var hasText: Bool { true }
+    var autocapitalizationType: UITextAutocapitalizationType = .none
+    var autocorrectionType: UITextAutocorrectionType = .no
+    var smartQuotesType: UITextSmartQuotesType = .no
+    var smartDashesType: UITextSmartDashesType = .no
 
-    func insertText(_ text: String) {
-        for ch in text {
-            sendCharacterAsHID(ch)
-        }
+    func insertText(_ text: String) { onTextInput?(text) }
+    func deleteBackward() { onDeleteInput?() }
+
+    private func releaseHardwareKeys() {
+        for code in heldHardwareKeys { WinIOSBridge.shared.sendKeyHid(code, down: false) }
+        heldHardwareKeys.removeAll()
     }
 
-    func deleteBackward() {
-        WinIOSBridge.shared.tapKeyHid(0x2a) // Backspace
+    override func resignFirstResponder() -> Bool {
+        releaseHardwareKeys()
+        return super.resignFirstResponder()
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -250,7 +261,8 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
             if let key = press.key {
                 let code = key.keyCode.rawValue
                 if code >= 0x04 && code <= 0xe7 {
-                    WinIOSBridge.shared.sendKeyHid(UInt8(code), down: true)
+                    let hid = UInt8(code)
+                    if heldHardwareKeys.insert(hid).inserted { WinIOSBridge.shared.sendKeyHid(hid, down: true) }
                     handled = true
                 }
             }
@@ -264,7 +276,8 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
             if let key = press.key {
                 let code = key.keyCode.rawValue
                 if code >= 0x04 && code <= 0xe7 {
-                    WinIOSBridge.shared.sendKeyHid(UInt8(code), down: false)
+                    let hid = UInt8(code)
+                    if heldHardwareKeys.remove(hid) != nil { WinIOSBridge.shared.sendKeyHid(hid, down: false) }
                     handled = true
                 }
             }
@@ -276,41 +289,6 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
         pressesEnded(presses, with: event)
     }
 
-    private func sendCharacterAsHID(_ ch: Character) {
-        guard let (usage, shift) = Self.asciiToHID(ch) else { return }
-        if shift { WinIOSBridge.shared.sendKeyHid(0xe1, down: true) }
-        WinIOSBridge.shared.sendKeyHid(usage, down: true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
-            WinIOSBridge.shared.sendKeyHid(usage, down: false)
-            if shift { WinIOSBridge.shared.sendKeyHid(0xe1, down: false) }
-        }
-    }
-
-    static func asciiToHID(_ ch: Character) -> (UInt8, Bool)? {
-        if let ascii = ch.asciiValue {
-            switch ascii {
-            case 97...122: return (UInt8(0x04 + Int(ascii - 97)), false) // a-z
-            case 65...90:  return (UInt8(0x04 + Int(ascii - 65)), true)  // A-Z
-            case 49...57:  return (UInt8(0x1e + Int(ascii - 49)), false) // 1-9
-            case 48:       return (0x27, false) // 0
-            case 10, 13:   return (0x28, false) // Enter
-            case 9:        return (0x2b, false) // Tab
-            case 32:       return (0x2c, false) // Space
-            default: break
-            }
-        }
-        let symbols: [Character: (UInt8, Bool)] = [
-            "!": (0x1e, true), "@": (0x1f, true), "#": (0x20, true), "$": (0x21, true),
-            "%": (0x22, true), "^": (0x23, true), "&": (0x24, true), "*": (0x25, true),
-            "(": (0x26, true), ")": (0x27, true), "-": (0x2d, false), "_": (0x2d, true),
-            "=": (0x2e, false), "+": (0x2e, true), "[": (0x2f, false), "{": (0x2f, true),
-            "]": (0x30, false), "}": (0x30, true), "\\": (0x31, false), "|": (0x31, true),
-            ";": (0x33, false), ":": (0x33, true), "'": (0x34, false), "\"": (0x34, true),
-            "`": (0x35, false), "~": (0x35, true), ",": (0x36, false), "<": (0x36, true),
-            ".": (0x37, false), ">": (0x37, true), "/": (0x38, false), "?": (0x38, true),
-        ]
-        return symbols[ch]
-    }
 }
 
 struct MetalDisplayView: UIViewRepresentable {
@@ -318,10 +296,14 @@ struct MetalDisplayView: UIViewRepresentable {
     @Binding var rightClickArmed: Bool
     @Binding var keyboardVisible: Bool
     var onThreeFingerTap: () -> Void
+    var onTextInput: (String) -> Void
+    var onDeleteInput: () -> Void
 
     func makeUIView(context: Context) -> MetalCanvasUIView {
         let view = MetalCanvasUIView(frame: .zero)
         view.onThreeFingerTap = onThreeFingerTap
+        view.onTextInput = onTextInput
+        view.onDeleteInput = onDeleteInput
         view.onRightClickConsumed = {
             DispatchQueue.main.async { self.rightClickArmed = false }
         }
@@ -332,6 +314,8 @@ struct MetalDisplayView: UIViewRepresentable {
         uiView.trackpadMode = trackpadMode
         uiView.rightClickArmed = rightClickArmed
         uiView.onThreeFingerTap = onThreeFingerTap
+        uiView.onTextInput = onTextInput
+        uiView.onDeleteInput = onDeleteInput
         if keyboardVisible && !uiView.isFirstResponder {
             DispatchQueue.main.async { _ = uiView.becomeFirstResponder() }
         } else if !keyboardVisible && uiView.isFirstResponder {

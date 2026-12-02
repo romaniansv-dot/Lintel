@@ -344,6 +344,9 @@ struct LintelSettings: View {
 struct LintelSession: View {
     @ObservedObject var vm: VMViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var keyboard = WindowsKeyboardController()
+    @State private var showWindowsKeyboard = false
     @State private var confirmStop = false
     @State private var showSetup = false
     @State private var showJIT = false
@@ -364,7 +367,8 @@ struct LintelSession: View {
                     Menu {
                         Button("Switch layout", systemImage: "laptopcomputer") { vm.cyclePostureMode(viewportSize: geometry.size) }
                         Button(vm.trackpadMode ? "Use direct touch" : "Use trackpad", systemImage: "hand.draw") { vm.trackpadMode.toggle() }
-                        Button("Show keyboard", systemImage: "keyboard") { vm.systemKeyboardVisible.toggle() }
+                        Button(vm.systemKeyboardVisible ? "Hide iOS keyboard" : "Show iOS keyboard", systemImage: "keyboard") { toggleNativeKeyboard() }.disabled(!vm.isVMRunning)
+                        Button(showWindowsKeyboard ? "Hide Windows keyboard" : "Show Windows keyboard", systemImage: "keyboard") { toggleWindowsKeyboard() }.disabled(!vm.isVMRunning)
                         Button("Windows key") { WinIOSBridge.shared.sendWindowsKey() }.disabled(!vm.isVMRunning)
                         Button("Ctrl–Alt–Delete") { WinIOSBridge.shared.sendCtrlAltDel() }.disabled(!vm.isVMRunning)
                         Button("Request shutdown", systemImage: "power") { WinIOSBridge.shared.pressPowerButton() }.disabled(!vm.isVMRunning)
@@ -377,7 +381,9 @@ struct LintelSession: View {
                     Color.black
                     MetalDisplayView(trackpadMode: $vm.trackpadMode, rightClickArmed: $vm.rightClickArmed,
                                      keyboardVisible: $vm.systemKeyboardVisible,
-                                     onThreeFingerTap: { vm.controlBarVisible.toggle() })
+                                     onThreeFingerTap: { vm.controlBarVisible.toggle() },
+                                     onTextInput: { keyboard.type($0) },
+                                     onDeleteInput: { keyboard.key(0x2a) })
                     if !vm.isVMRunning {
                         ScrollView {
                             VStack(spacing: 16) {
@@ -410,22 +416,45 @@ struct LintelSession: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if laptop && geometry.size.width >= 600 && vm.isVMRunning {
-                    LaptopDeckView(vm: vm).frame(height: min(360, geometry.size.height * 0.44))
-                } else if vm.isVMRunning {
-                    HStack(spacing: 16) {
-                        Button("Esc") { WinIOSBridge.shared.sendEscape() }
-                        Button { vm.systemKeyboardVisible.toggle() } label: { Image(systemName: "keyboard").frame(minWidth: 44) }.accessibilityLabel("Keyboard")
-                        Button { WinIOSBridge.shared.sendWindowsKey() } label: { Image(systemName: "square.grid.2x2").frame(minWidth: 44) }.accessibilityLabel("Windows key")
+                if vm.isVMRunning {
+                    if showWindowsKeyboard {
+                        WindowsKeyboardPanel(keyboard: keyboard) { showWindowsKeyboard = false; keyboard.clearModifiers() }
+                            .frame(height: min(360, max(190, geometry.size.height * 0.48)))
+                    } else if vm.systemKeyboardVisible {
+                        VStack(spacing: 0) {
+                            KeyboardModifierBar(keyboard: keyboard)
+                            if let notice = keyboard.notice {
+                                Text(notice).font(.caption).foregroundStyle(.orange).padding(.horizontal, 8)
+                            }
+                        }.background(.bar)
+                    } else if laptop && geometry.size.width >= 600 {
+                        LaptopDeckView(vm: vm).frame(height: min(360, geometry.size.height * 0.44))
+                    }
+                    HStack(spacing: 8) {
+                        Button("Esc") { keyboard.key(0x29) }.frame(minWidth: 38, minHeight: 44)
+                        Button { toggleNativeKeyboard() } label: { Label("iOS", systemImage: "keyboard") }
+                            .frame(minHeight: 44).accessibilityLabel("Toggle iOS keyboard")
+                        Button { toggleWindowsKeyboard() } label: { Label("Keys", systemImage: "keyboard") }
+                            .frame(minHeight: 44).accessibilityLabel("Toggle Windows keyboard")
                         Spacer(minLength: 0)
-                        Button(vm.trackpadMode ? "Trackpad" : "Touch") { vm.trackpadMode.toggle() }
-                    }.font(.subheadline).frame(minHeight: 44).padding(.horizontal, 20).background(.bar)
+                        Button(vm.trackpadMode ? "Trackpad" : "Touch") { vm.trackpadMode.toggle() }.frame(minHeight: 44)
+                    }.font(.subheadline).padding(.horizontal, 12).background(.bar)
                 }
             }
             .onAppear { WinIOSBridge.shared.updateScreenSize(geometry.size, scale: UIScreen.main.scale) }
             .onChange(of: geometry.size) { _, size in WinIOSBridge.shared.updateScreenSize(size, scale: UIScreen.main.scale) }
         }
         .preferredColorScheme(.dark)
+        .onDisappear { keyboard.reset(); vm.systemKeyboardVisible = false }
+        .onChange(of: vm.isVMRunning) { _, running in
+            if !running { keyboard.reset(); showWindowsKeyboard = false; vm.systemKeyboardVisible = false }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { keyboard.reset(); vm.systemKeyboardVisible = false }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            vm.systemKeyboardVisible = false
+        }
         .confirmationDialog("Force stop Windows? Unsaved work may be lost.", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("Force stop", role: .destructive) { WinIOSBridge.shared.stopVM() }
         }
@@ -442,5 +471,15 @@ struct LintelSession: View {
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showJIT = false } } }
             }
         }
+    }
+    private func toggleNativeKeyboard() {
+        showWindowsKeyboard = false
+        keyboard.clearModifiers()
+        vm.systemKeyboardVisible.toggle()
+    }
+    private func toggleWindowsKeyboard() {
+        vm.systemKeyboardVisible = false
+        keyboard.clearModifiers()
+        showWindowsKeyboard.toggle()
     }
 }
