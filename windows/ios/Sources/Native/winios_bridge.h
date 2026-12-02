@@ -3,6 +3,8 @@
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
 
+void lintel_set_display_fill(int fill);
+
 NS_ASSUME_NONNULL_BEGIN
 
 typedef void (^WinIOSStateCallback)(void);

@@ -271,7 +271,7 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
 
 - (BOOL)configureCPUCount:(int)count memoryMB:(uint64_t)memoryMB {
     if (_vmRunning || _unpacking || _creating || _hasStarted) return NO;
-    int maxCPUs = (int)MIN(4, [NSProcessInfo processInfo].activeProcessorCount);
+    int maxCPUs = HV_MAX_CPUS;
     uint64_t physicalMB = [NSProcessInfo processInfo].physicalMemory >> 20;
     if (count < 1 || count > maxCPUs || memoryMB < 2048 ||
         !physicalMB || memoryMB > physicalMB || memoryMB % 256) return NO;

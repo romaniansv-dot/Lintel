@@ -8,6 +8,7 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
     override class var layerClass: AnyClass { CAMetalLayer.self }
 
     var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+    var fillScreen: Bool = false
     var trackpadMode: Bool = false
     var rightClickArmed: Bool = false
     var onRightClickConsumed: (() -> Void)?
@@ -119,7 +120,7 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
         let fbH = Double(WinIOSBridge.shared.framebufferHeight)
 
         var rect = bounds
-        if fbW > 0 && fbH > 0 {
+        if !fillScreen && fbW > 0 && fbH > 0 {
             let viewAspect = Double(bw / bh)
             let fbAspect = fbW / fbH
             if viewAspect > fbAspect {
@@ -181,8 +182,12 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
         let loc = gr.location(in: self)
         switch gr.state {
         case .began:
-            panLastPoint = loc
-            if !trackpadMode {
+            panLastPoint = .zero
+            if trackpadMode {
+                let trans = gr.translation(in: self)
+                PointerController.shared.moveRelative(dxPoints: trans.x, dyPoints: trans.y, padWidth: bounds.width, padHeight: bounds.height)
+                panLastPoint = trans
+            } else {
                 let (nx, ny) = normalizedPoint(for: loc)
                 activeDragButtons = rightClickArmed ? 2 : 1
                 if rightClickArmed {
@@ -193,9 +198,10 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
             }
         case .changed:
             if trackpadMode {
-                let dx = loc.x - panLastPoint.x
-                let dy = loc.y - panLastPoint.y
-                panLastPoint = loc
+                let trans = gr.translation(in: self)
+                let dx = trans.x - panLastPoint.x
+                let dy = trans.y - panLastPoint.y
+                panLastPoint = trans
                 PointerController.shared.moveRelative(
                     dxPoints: dx,
                     dyPoints: dy,
@@ -299,6 +305,7 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
 }
 
 struct MetalDisplayView: UIViewRepresentable {
+    var fillScreen: Bool
     @Binding var trackpadMode: Bool
     @Binding var rightClickArmed: Bool
     @Binding var keyboardVisible: Bool
@@ -318,6 +325,8 @@ struct MetalDisplayView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: MetalCanvasUIView, context: Context) {
+        uiView.fillScreen = fillScreen
+        lintel_set_display_fill(fillScreen ? 1 : 0)
         uiView.trackpadMode = trackpadMode
         uiView.rightClickArmed = rightClickArmed
         uiView.onThreeFingerTap = onThreeFingerTap

@@ -278,7 +278,7 @@ final class VMViewModel: ObservableObject {
         let defaults = UserDefaults.standard
         let cpus = defaults.integer(forKey: "lintel.cpus")
         let ram = defaults.integer(forKey: "lintel.ramMB")
-        guard (1...min(4, ProcessInfo.processInfo.activeProcessorCount)).contains(cpus),
+        guard (1...8).contains(cpus),
               (2048...max(2048, Int(ProcessInfo.processInfo.physicalMemory >> 20))).contains(ram), ram % 256 == 0,
               bridge.configureCPUCount(Int32(cpus), memoryMB: UInt64(ram)) else {
             configurationError = "Start unavailable. Check CPU and memory settings; after a previous VM creation, close and reopen Lintel."

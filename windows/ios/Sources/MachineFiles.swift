@@ -178,3 +178,46 @@ actor MachineImporter {
         return copied
     }
 }
+
+/// Stages files separately from the VM disk. The guest can fetch them once its network works.
+actor SharedFileImporter {
+    enum ShareError: LocalizedError {
+        case invalid(String), exists(String)
+        var errorDescription: String? {
+            switch self {
+            case .invalid(let n): return "\(n) is not a regular file that can be shared."
+            case .exists(let n): return "\(n) already exists in Shared; it was not replaced."
+            }
+        }
+    }
+    private let directory: URL
+    init(destination: URL = MachineFiles.directory.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Shared", isDirectory: true)) {
+        directory = destination
+    }
+    func importFiles(_ urls: [URL]) throws -> [String] {
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        var links: [String] = []
+        for source in urls {
+            let access = source.startAccessingSecurityScopedResource()
+            defer { if access { source.stopAccessingSecurityScopedResource() } }
+            let name = source.lastPathComponent
+            let props = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard props.isRegularFile == true, props.isSymbolicLink != true, !name.isEmpty,
+                  name != ".", name != "..", !name.hasPrefix(".henge") else { throw ShareError.invalid(name) }
+            let target = directory.appendingPathComponent(name)
+            guard !fm.fileExists(atPath: target.path) else { throw ShareError.exists(name) }
+            let stage = directory.appendingPathComponent(".henge-put-\(UUID().uuidString)")
+            defer { try? fm.removeItem(at: stage) }
+            try Task.checkCancellation()
+            try fm.copyItem(at: source, to: stage)
+            try Task.checkCancellation()
+            try fm.moveItem(at: stage, to: target) // never overwrite a previous file
+            var allowed = CharacterSet.urlPathAllowed
+            allowed.remove(charactersIn: "/?#")
+            guard let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed) else { throw ShareError.invalid(name) }
+            links.append("http://10.0.2.4/" + encoded)
+        }
+        return links
+    }
+}

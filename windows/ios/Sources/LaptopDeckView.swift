@@ -34,10 +34,7 @@ final class TrackpadGlassUIView: UIView {
 
     private var panLast: CGPoint = .zero
     private var scrollAccum: CGFloat = 0
-    private var lastTapEndedTime: CFTimeInterval = 0
     private var tapDragActive: Bool = false
-    private weak var heldCornerTouch: UITouch?
-    private var heldCornerButton: UInt8 = 0
 
     private let clickHaptic = UIImpactFeedbackGenerator(style: .rigid)
     private let releaseHaptic = UIImpactFeedbackGenerator(style: .soft)
@@ -67,12 +64,18 @@ final class TrackpadGlassUIView: UIView {
         twoFingerTap.numberOfTouchesRequired = 2
         twoFingerTap.cancelsTouchesInView = false
         addGestureRecognizer(twoFingerTap)
+        singleTap.require(toFail: twoFingerTap)
 
         let movePan = UIPanGestureRecognizer(target: self, action: #selector(onOneFingerPan(_:)))
         movePan.minimumNumberOfTouches = 1
         movePan.maximumNumberOfTouches = 1
         movePan.cancelsTouchesInView = false
         addGestureRecognizer(movePan)
+
+        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(onHoldDrag(_:)))
+        longPress.minimumPressDuration = 0.4
+        longPress.allowableMovement = 12
+        addGestureRecognizer(longPress)
 
         let scrollPan = UIPanGestureRecognizer(target: self, action: #selector(onTwoFingerPan(_:)))
         scrollPan.minimumNumberOfTouches = 2
@@ -84,53 +87,6 @@ final class TrackpadGlassUIView: UIView {
         addGestureRecognizer(scrollPan)
     }
 
-    // Invisible Surface Haptic Touchpad bottom-left (hold-drag) & bottom-right (right-click) zones
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesBegan(touches, with: event)
-        guard heldCornerTouch == nil, bounds.height > 20, bounds.width > 40 else { return }
-        for t in touches {
-            let p = t.location(in: self)
-            if p.y >= bounds.height * 0.74 {
-                if p.x <= bounds.width * 0.28 {
-                    heldCornerTouch = t
-                    heldCornerButton = 1
-                    clickHaptic.impactOccurred(intensity: 0.72)
-                    PointerController.shared.setHeldButton(1, down: true)
-                    onCornerClickState?(1)
-                    break
-                } else if p.x >= bounds.width * 0.72 {
-                    heldCornerTouch = t
-                    heldCornerButton = 2
-                    rightHaptic.impactOccurred(intensity: 0.78)
-                    PointerController.shared.setHeldButton(2, down: true)
-                    onCornerClickState?(2)
-                    break
-                }
-            }
-        }
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesEnded(touches, with: event)
-        releaseCornerIfNeeded(touches)
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        super.touchesCancelled(touches, with: event)
-        releaseCornerIfNeeded(touches)
-    }
-
-    private func releaseCornerIfNeeded(_ touches: Set<UITouch>) {
-        if let held = heldCornerTouch, touches.contains(held) {
-            let btn = heldCornerButton
-            heldCornerTouch = nil
-            heldCornerButton = 0
-            releaseHaptic.impactOccurred(intensity: 0.35)
-            PointerController.shared.setHeldButton(btn, down: false)
-            onCornerClickState?(0)
-        }
-    }
-
     @objc private func onSingleTap(_ gr: UITapGestureRecognizer) {
         guard gr.state == .ended else { return }
         let p = gr.location(in: self)
@@ -140,7 +96,6 @@ final class TrackpadGlassUIView: UIView {
             PointerController.shared.clickAtCurrent(buttonMask: 2)
             return
         }
-        lastTapEndedTime = CACurrentMediaTime()
         clickHaptic.impactOccurred(intensity: 0.55)
         PointerController.shared.clickAtCurrent(buttonMask: 1)
     }
@@ -151,21 +106,40 @@ final class TrackpadGlassUIView: UIView {
         PointerController.shared.clickAtCurrent(buttonMask: 2)
     }
 
-    @objc private func onOneFingerPan(_ gr: UIPanGestureRecognizer) {
-        let loc = gr.location(in: self)
+    @objc private func onHoldDrag(_ gr: UILongPressGestureRecognizer) {
         switch gr.state {
         case .began:
-            panLast = loc
-            onActivityChanged?(true)
-            if CACurrentMediaTime() - lastTapEndedTime < 0.28 {
-                tapDragActive = true
-                clickHaptic.impactOccurred(intensity: 0.45)
-                PointerController.shared.setHeldButton(1, down: true)
-            }
+            tapDragActive = true
+            panLast = gr.location(in: self)
+            PointerController.shared.setHeldButton(1, down: true)
+            onCornerClickState?(1)
         case .changed:
-            let dx = loc.x - panLast.x
-            let dy = loc.y - panLast.y
-            panLast = loc
+            let point = gr.location(in: self)
+            PointerController.shared.moveRelative(dxPoints: point.x - panLast.x, dyPoints: point.y - panLast.y, padWidth: bounds.width, padHeight: bounds.height)
+            panLast = point
+        case .ended, .cancelled, .failed:
+            if tapDragActive { PointerController.shared.setHeldButton(1, down: false); tapDragActive = false; onCornerClickState?(0) }
+        default: break
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil && tapDragActive { PointerController.shared.setHeldButton(1, down: false); tapDragActive = false; onCornerClickState?(0) }
+    }
+
+    @objc private func onOneFingerPan(_ gr: UIPanGestureRecognizer) {
+        switch gr.state {
+        case .began:
+            let trans = gr.translation(in: self)
+            panLast = trans
+            onActivityChanged?(true)
+            PointerController.shared.moveRelative(dxPoints: trans.x, dyPoints: trans.y, padWidth: bounds.width, padHeight: bounds.height)
+        case .changed:
+            let trans = gr.translation(in: self)
+            let dx = trans.x - panLast.x
+            let dy = trans.y - panLast.y
+            panLast = trans
             PointerController.shared.moveRelative(
                 dxPoints: dx,
                 dyPoints: dy,
@@ -173,10 +147,6 @@ final class TrackpadGlassUIView: UIView {
                 padHeight: bounds.height
             )
         case .ended, .cancelled, .failed:
-            if tapDragActive {
-                tapDragActive = false
-                PointerController.shared.setHeldButton(1, down: false)
-            }
             onActivityChanged?(false)
         default:
             break

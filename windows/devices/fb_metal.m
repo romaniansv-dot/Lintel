@@ -12,6 +12,9 @@
 
 #include "fb_display.h"
 
+static _Atomic(int) lintel_fill_screen = 0;
+void lintel_set_display_fill(int fill) { atomic_store_explicit(&lintel_fill_screen, !!fill, memory_order_relaxed); }
+
 static NSString *const kFbShaderSource =
     @"#include <metal_stdlib>\n"
      "using namespace metal;\n"
@@ -47,6 +50,7 @@ static NSString *const kFbShaderSource =
     _Atomic(uint64_t) framesPresented;
     uint64_t lastHash;
     CGSize lastDrawableSize;
+    int lastFill;
 }
 - (instancetype)initWithDisplay:(HvFbDisplay *)display;
 - (void)setTargetLayer:(CAMetalLayer *)newLayer;
@@ -81,6 +85,7 @@ static NSString *const kFbShaderSource =
     layer = newLayer;
     lastHash = 0;
     lastDrawableSize = CGSizeZero;
+    lastFill = -1;
     if (layer && device) {
         dispatch_block_t cfg = ^{
             newLayer.device = self->device;
@@ -142,7 +147,8 @@ static uint64_t quick_frame_hash(const uint8_t *px, uint32_t w, uint32_t h, uint
 
         uint64_t hval = quick_frame_hash(px, w, h, stride);
         BOOL sizeChanged = !CGSizeEqualToSize(dsize, lastDrawableSize);
-        if (hval == lastHash && !sizeChanged && texW == w && texH == h) {
+        int fill = atomic_load_explicit(&lintel_fill_screen, memory_order_relaxed);
+        if (hval == lastHash && !sizeChanged && fill == lastFill && texW == w && texH == h) {
             os_unfair_lock_unlock(&lock);
             return;
         }
@@ -172,10 +178,9 @@ static uint64_t quick_frame_hash(const uint8_t *px, uint32_t w, uint32_t h, uint
         float dstAspect = (float)(dsize.width / dsize.height);
         float srcAspect = (float)w / (float)h;
         float scale[2] = {1.0f, 1.0f};
-        if (dstAspect > srcAspect) {
-            scale[0] = srcAspect / dstAspect;
-        } else {
-            scale[1] = dstAspect / srcAspect;
+        if (!fill) {
+            if (dstAspect > srcAspect) scale[0] = srcAspect / dstAspect;
+            else scale[1] = dstAspect / srcAspect;
         }
 
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -196,6 +201,7 @@ static uint64_t quick_frame_hash(const uint8_t *px, uint32_t w, uint32_t h, uint
 
         lastHash = hval;
         lastDrawableSize = dsize;
+        lastFill = fill;
         atomic_fetch_add_explicit(&framesPresented, 1, memory_order_relaxed);
         os_unfair_lock_unlock(&lock);
     }

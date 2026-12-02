@@ -271,7 +271,8 @@ struct LintelSettings: View {
         NavigationStack {
             Form {
                 Section("Machine") {
-                    Stepper("CPU cores: \(cpus)", value: $cpus, in: 1...min(4, ProcessInfo.processInfo.activeProcessorCount))
+                    Stepper("CPU cores: \(cpus)", value: $cpus, in: 1...8)
+                    Text("Up to 8 virtual cores. More cores can increase heat or slow the device; 4 is a good starting point.").font(.footnote).foregroundStyle(.secondary)
                     Stepper("Memory: \(ramMB) MB", value: $ramMB, in: 2048...maxMemory, step: 256)
                     Button("Use maximum memory") { ramMB = maxMemory }
                     Text("Lintel tries the selected amount and will use less if its reserved pool is smaller. Set memory before enabling JIT; reopen Lintel to increase an already reserved pool. 4 GB or more is recommended for Windows 11. High memory use can make iOS close the app.")
@@ -289,7 +290,7 @@ struct LintelSettings: View {
                     Toggle("Network disabled", isOn: $networkDisabled).disabled(locked)
                     Text("Windows uses your iPhone or iPad connection through virtual Ethernet, not a Wi-Fi network list. It needs the Windows ARM64 VirtIO NetKVM driver.").font(.footnote).foregroundStyle(.secondary)
                     Button(driverPresent ? "Network driver disk imported" : "Import network driver disk") { driverPicker = true }
-                        .disabled(locked || importingDriver || driverPresent)
+                        .disabled(vm.isUnpacking || importingDriver || driverPresent)
                     if let driverMessage { Text(driverMessage).font(.footnote).textSelection(.enabled) }
                     Toggle("Offer Safari handoff", isOn: Binding(get: { vm.useSafariForOAuth }, set: { value in
                         vm.useSafariForOAuth = value
@@ -332,7 +333,7 @@ struct LintelSettings: View {
                         defer { importingDriver = false; vm.isImportingMachine = false }
                         do {
                             _ = try await driverImporter.importFiles([url])
-                            driverMessage = "Driver disk imported. Start Windows and install the ARM64 NetKVM driver from the new disk."
+                            driverMessage = "Driver disk saved. Shut down Windows, close and reopen Lintel, then start Windows and install the ARM64 NetKVM driver from the new disk."
                         } catch { driverMessage = error.localizedDescription }
                     }
                 }
@@ -348,6 +349,12 @@ struct LintelSession: View {
     @StateObject private var keyboard = WindowsKeyboardController()
     @State private var showWindowsKeyboard = false
     @State private var presentation = SessionPresentation()
+    @AppStorage("lintel.fillDisplay") private var fillDisplay = true
+    @State private var sharePicker = false
+    @State private var shareBusy = false
+    @State private var shareMessage = ""
+    @State private var showShareMessage = false
+    private let sharedFileImporter = SharedFileImporter()
     @State private var confirmStop = false
     @State private var showSetup = false
     @State private var showJIT = false
@@ -370,6 +377,11 @@ struct LintelSession: View {
                         Button(presentation.fullscreen ? "Exit fullscreen" : "Enter fullscreen", systemImage: presentation.fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
                             presentation.setFullscreen(!presentation.fullscreen)
                         }.disabled(!vm.isVMRunning)
+                        if presentation.fullscreen {
+                            Button(fillDisplay ? "Fit without stretching" : "Fill screen (stretch)", systemImage: "aspectratio") { fillDisplay.toggle() }
+                        }
+                        Button("Import files for Windows…", systemImage: "square.and.arrow.down") { sharePicker = true }.disabled(shareBusy)
+                        Button("Network driver & settings", systemImage: "gearshape") { showSettings = true }
                         if presentation.displayConnected {
                             Label("External display detected", systemImage: "tv")
                         }
@@ -388,7 +400,7 @@ struct LintelSession: View {
 
                 ZStack {
                     Color.black
-                    MetalDisplayView(trackpadMode: $vm.trackpadMode, rightClickArmed: $vm.rightClickArmed,
+                    MetalDisplayView(fillScreen: presentation.fullscreen && fillDisplay, trackpadMode: $vm.trackpadMode, rightClickArmed: $vm.rightClickArmed,
                                      keyboardVisible: $vm.systemKeyboardVisible,
                                      onThreeFingerTap: { presentation.toggleControls() },
                                      onTextInput: { keyboard.type($0) },
@@ -481,7 +493,7 @@ struct LintelSession: View {
         .ignoresSafeArea(presentation.fullscreen && !presentation.controlsVisible ? .container : [], edges: .all)
         .statusBarHidden(presentation.fullscreen)
         .preferredColorScheme(.dark)
-        .onDisappear { keyboard.reset(); vm.systemKeyboardVisible = false }
+        .onDisappear { keyboard.reset(); PointerController.shared.reset(); vm.systemKeyboardVisible = false }
         .onChange(of: vm.isVMRunning) { _, running in
             if running { presentation.sessionStarted() }
             else { keyboard.reset(); showWindowsKeyboard = false; vm.systemKeyboardVisible = false; presentation.sessionStopped() }
@@ -489,7 +501,7 @@ struct LintelSession: View {
         .onReceive(NotificationCenter.default.publisher(for: UIScreen.didConnectNotification)) { _ in refreshExternalDisplay() }
         .onReceive(NotificationCenter.default.publisher(for: UIScreen.didDisconnectNotification)) { _ in refreshExternalDisplay() }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { keyboard.reset(); vm.systemKeyboardVisible = false }
+            if phase != .active { keyboard.reset(); PointerController.shared.reset(); vm.systemKeyboardVisible = false }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
             vm.systemKeyboardVisible = false
@@ -501,6 +513,24 @@ struct LintelSession: View {
             Alert(title: Text("Open a Windows link in Safari?"), message: Text(item.url.absoluteString),
                   primaryButton: .default(Text("Open")) { vm.activeSafariURL = item }, secondaryButton: .cancel())
         }
+        .fileImporter(isPresented: $sharePicker, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+            switch result {
+            case .failure(let error): shareMessage = error.localizedDescription; showShareMessage = true
+            case .success(let urls):
+                guard !urls.isEmpty else { return }
+                shareBusy = true
+                Task {
+                    do {
+                        let links = try await sharedFileImporter.importFiles(urls)
+                        shareMessage = "Files copied to Lintel’s Shared folder. Once Windows networking and NetKVM work, open each address in a Windows browser:\n\n" + links.joined(separator: "\n")
+                    } catch {
+                        shareMessage = "Import failed: \(error.localizedDescription)\nSome earlier files may already have been copied. Existing files were not replaced."
+                    }
+                    shareBusy = false; showShareMessage = true
+                }
+            }
+        }
+        .alert("Windows files", isPresented: $showShareMessage) { Button("OK", role: .cancel) {} } message: { Text(shareMessage) }
         .sheet(item: $vm.activeSafariURL) { item in SafariSheet(url: item.url) }
         .sheet(isPresented: $showSetup, onDismiss: vm.syncFromBridge) { GuidedMachineSetup(vm: vm) }
         .sheet(isPresented: $showSettings, onDismiss: vm.syncFromBridge) { LintelSettings(vm: vm) }
