@@ -11,6 +11,7 @@ def replace(old, new):
     if s.count(old) != 1:
         raise SystemExit(f'EDK2 source differs from pinned version: {old[:60]!r}')
     s = s.replace(old, new, 1)
+replace('#include <Library/MemoryAllocationLib.h>', '#include <Library/MemoryAllocationLib.h>\n#include <Library/PcdLib.h>')
 replace('''    1024, // HorizontalResolution
     768,  // VerticalResolution
   }
@@ -44,6 +45,11 @@ replace('''  MaxFbSize = 0;
         (UINT64)DisplayWidth * DisplayHeight <= 4194304) {
       mQemuRamfbModeInfo[3].HorizontalResolution = DisplayWidth;
       mQemuRamfbModeInfo[3].VerticalResolution = DisplayHeight;
+      // GraphicsConsole otherwise changes this mode back to 800x600.
+      Status = PcdSet32S (PcdVideoHorizontalResolution, DisplayWidth);
+      if (EFI_ERROR (Status)) { return Status; }
+      Status = PcdSet32S (PcdVideoVerticalResolution, DisplayHeight);
+      if (EFI_ERROR (Status)) { return Status; }
       DefaultMode = 3;
     }
   }
@@ -56,3 +62,12 @@ replace('''  // 800 x 600
   //
   QemuRamfbGraphicsOutputSetMode (&mQemuRamfbGraphicsOutput, DefaultMode);''')
 p.write_text(s)
+
+# The graphics console consumes dynamic PCDs and otherwise resets the GOP mode.
+inf = pathlib.Path(sys.argv[1]) / 'OvmfPkg/QemuRamfbDxe/QemuRamfbDxe.inf'
+t = inf.read_text()
+assert t.count('  MemoryAllocationLib\n') == 1
+t = t.replace('  MemoryAllocationLib\n', '  MemoryAllocationLib\n  PcdLib\n', 1)
+assert t.count('[Protocols]') == 1
+t = t.replace('[Protocols]', '[Pcd]\n  gEfiMdeModulePkgTokenSpaceGuid.PcdVideoHorizontalResolution\n  gEfiMdeModulePkgTokenSpaceGuid.PcdVideoVerticalResolution\n\n[Protocols]', 1)
+inf.write_text(t)
