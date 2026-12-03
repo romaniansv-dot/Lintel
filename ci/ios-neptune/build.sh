@@ -46,9 +46,8 @@ cpu = 'arm64'
 endian = 'little'
 [properties]
 needs_exe_wrapper = true
-sys_root = '{sdk}'
-[built-in options]
 pkg_config_libdir = ['{prefix}/lib/pkgconfig']
+[built-in options]
 c_args = ['--target=arm64-apple-ios16.0', '-isysroot', '{sdk}']
 cpp_args = ['--target=arm64-apple-ios16.0', '-isysroot', '{sdk}']
 objc_args = ['--target=arm64-apple-ios16.0', '-isysroot', '{sdk}']
