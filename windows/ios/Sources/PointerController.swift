@@ -43,19 +43,29 @@ final class PointerController {
         let (mask, x, y) = clickQueue.removeFirst()
         if let x, let y { cursorX = x; cursorY = y; report() }
         let generation = clickGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + (x == nil ? 0 : 0.014)) { [weak self] in
+        if x == nil {
+            beginClickPress(mask, generation: generation)
+        } else {
+            // A direct touch moves the pointer before pressing so Windows can hit-test it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.014) { [weak self] in
+                self?.beginClickPress(mask, generation: generation)
+            }
+        }
+    }
+
+    private func beginClickPress(_ mask: UInt8, generation: Int) {
+        guard clickGeneration == generation else { return }
+        activeClick = mask
+        report()
+        // Keep press and release edges long enough for the guest to consume them.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.055) { [weak self] in
             guard let self, self.clickGeneration == generation else { return }
-            self.activeClick = mask
+            self.activeClick = 0
             self.report()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.055) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
                 guard let self, self.clickGeneration == generation else { return }
-                self.activeClick = 0
-                self.report()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
-                    guard let self, self.clickGeneration == generation else { return }
-                    self.clickInProgress = false
-                    self.startNextClick()
-                }
+                self.clickInProgress = false
+                self.startNextClick()
             }
         }
     }

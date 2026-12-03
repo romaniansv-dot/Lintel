@@ -12,6 +12,10 @@
 
 #include "fb_display.h"
 #include "fb_frame_hash.h"
+#include "fb_input_refresh.h"
+
+static _Atomic unsigned input_refresh_ticks;
+void hv_fb_metal_input_activity(void) { hv_fb_input_refresh_note(&input_refresh_ticks); }
 
 static _Atomic(int) lintel_fill_screen = 0;
 void lintel_set_display_fill(int fill) { atomic_store_explicit(&lintel_fill_screen, !!fill, memory_order_relaxed); }
@@ -144,7 +148,8 @@ static NSString *const kFbShaderSource =
         BOOL sizeChanged = !CGSizeEqualToSize(dsize, lastDrawableSize);
         int fill = atomic_load_explicit(&lintel_fill_screen, memory_order_relaxed);
         int sharp = atomic_load_explicit(&lintel_sharp_screen, memory_order_relaxed);
-        if (hval == stripeHashes[stripe] && !sizeChanged && fill == lastFill && sharp == lastSharp && texW == w && texH == h) {
+        unsigned inputBoost = atomic_load_explicit(&input_refresh_ticks, memory_order_relaxed);
+        if (!inputBoost && hval == stripeHashes[stripe] && !sizeChanged && fill == lastFill && sharp == lastSharp && texW == w && texH == h) {
             os_unfair_lock_unlock(&lock);
             return;
         }
@@ -196,6 +201,7 @@ static NSString *const kFbShaderSource =
         [enc endEncoding];
         [cb presentDrawable:drawable];
         [cb commit];
+        if (inputBoost) hv_fb_input_refresh_consume(&input_refresh_ticks);
 
         stripeHashes[stripe] = hval;
         lastDrawableSize = dsize;

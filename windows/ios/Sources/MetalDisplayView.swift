@@ -62,13 +62,12 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
         let dragPan = UIPanGestureRecognizer(target: self, action: #selector(handleOneFingerPan(_:)))
         dragPan.minimumNumberOfTouches = 1
         dragPan.maximumNumberOfTouches = 1
-        dragPan.require(toFail: threeFingerTap)
+        // Movement should not wait for the three-finger tap timeout.
         addGestureRecognizer(dragPan)
 
         let scrollPan = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerScroll(_:)))
         scrollPan.minimumNumberOfTouches = 2
         scrollPan.maximumNumberOfTouches = 2
-        scrollPan.require(toFail: threeFingerTap)
         if #available(iOS 13.4, *) {
             scrollPan.allowedScrollTypesMask = .all
         }

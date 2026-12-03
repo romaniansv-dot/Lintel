@@ -18,6 +18,7 @@
 #include "audio_mac.h"
 #include "cpu_altstack.h"
 #include "dispatch.h"
+#include "fb_display.h"
 #include "net_slirp.h"
 #include "share.h"
 
@@ -357,11 +358,17 @@ void hv_winvm_power_button(void) {
 }
 
 void hv_winvm_key_hid(uint8_t usage, int down) {
-    if (board.usb) hv_xhci_key(board.usb, usage, down);
+    if (board.usb) {
+        hv_xhci_key(board.usb, usage, down);
+        hv_fb_metal_input_activity();
+    }
 }
 
 void hv_winvm_key_linux(uint16_t code, int down) {
-    if (board.usb) hv_xhci_key_linux(board.usb, code, down);
+    if (board.usb) {
+        hv_xhci_key_linux(board.usb, code, down);
+        hv_fb_metal_input_activity();
+    }
 }
 
 void hv_winvm_tablet(double x_norm, double y_norm, uint8_t buttons, int8_t wheel) {
@@ -373,10 +380,12 @@ void hv_winvm_tablet(double x_norm, double y_norm, uint8_t buttons, int8_t wheel
     int ax = (int)(x_norm * 32767.0 + 0.5);
     int ay = (int)(y_norm * 32767.0 + 0.5);
     hv_xhci_tablet(board.usb, ax, ay, buttons, wheel);
+    hv_fb_metal_input_activity();
 }
 
 void hv_winvm_send_ctrl_alt_del(void) {
     if (!board.usb) return;
+    hv_fb_metal_input_activity();
     /* Left Ctrl (0xe0), Left Alt (0xe2), Delete (0x4c) */
     hv_xhci_key(board.usb, 0xe0, 1);
     hv_xhci_key(board.usb, 0xe2, 1);

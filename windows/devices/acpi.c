@@ -4,6 +4,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__APPLE__)
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#endif
+#include "cpu_identity.h"
 
 typedef struct {
     uint8_t *buf;
@@ -712,6 +717,15 @@ static size_t build_iort(Buf *tabs) {
 
 static void build_smbios(HvFwCfg *fw, int ncpus, uint64_t ram_size) {
     Buf t = {0};
+    char host_model[128] = {0};
+    char cpu_label[192];
+#if defined(__APPLE__)
+    size_t host_model_size = sizeof(host_model);
+    if (sysctlbyname("hw.machine", host_model, &host_model_size, NULL, 0) != 0)
+        host_model[0] = '\0';
+    host_model[sizeof(host_model) - 1] = '\0';
+#endif
+    lintel_cpu_label(host_model, cpu_label, sizeof(cpu_label));
 
     /* Type 1: System Information (len 27) */
     {
@@ -774,9 +788,10 @@ static void build_smbios(HvFwCfg *fw, int ncpus, uint64_t ram_size) {
         b_u64(&t, 0x414fd0b1ULL);
         b_u8(&t, 3);
         b_u8(&t, 0x8b);
-        b_u16(&t, 100U);
-        b_u16(&t, 4000U);
-        b_u16(&t, 3600U);
+        /* Host CPU frequency is not exposed reliably to the VM; 0 = unknown. */
+        b_u16(&t, 0U);
+        b_u16(&t, 0U);
+        b_u16(&t, 0U);
         b_u8(&t, 0x41);
         b_u8(&t, 1);
         b_u16(&t, 0xffffU);
@@ -792,7 +807,8 @@ static void build_smbios(HvFwCfg *fw, int ncpus, uint64_t ram_size) {
         b_u16(&t, 0x0101U);
         b_put(&t, "SOC0\0", 5);
         b_put(&t, "Apple / ARM\0", 12);
-        b_put(&t, "Apple A20 Pro (WindowsiOS JIT)\0", 31);
+        /* Branding describes the host; Processor ID remains the emulated CPU. */
+        b_put(&t, cpu_label, strlen(cpu_label) + 1);
         b_u8(&t, 0);
     }
 

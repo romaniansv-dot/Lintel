@@ -27,6 +27,12 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Iwindows/ios/Sources/Native windows/tests/test_ram_plan.c -o /tmp/test-ram-plan
           /tmp/test-ram-plan
+      - name: Test input refresh and CPU identity
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Iwindows/devices windows/tests/test_input_cpu_identity.c -o /tmp/test-input-cpu
+          /tmp/test-input-cpu
+          cc -std=c11 -Wall -Wextra -Werror -Iwindows/devices windows/tests/test_smbios_identity.c -o /tmp/test-smbios
+          /tmp/test-smbios
       - name: Test display change detection
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Iwindows/devices windows/tests/test_fb_frame_hash.c -o /tmp/test-fb-frame-hash
