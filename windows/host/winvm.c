@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "winvm.h"
+#include "winvm_ram_lifetime.h"
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <TargetConditionals.h>
@@ -23,6 +24,7 @@
 #include "share.h"
 
 static HvMachine m;
+static HvWinVmRamLifetime ram_lifetime;
 static HvCpu cpus[HV_MAX_CPUS];
 static pthread_t sec_threads[HV_MAX_CPUS];
 static int ncpus = 1;
@@ -145,6 +147,11 @@ int hv_winvm_create(const HvWinVmConfig *c, char *err, size_t errlen) {
     if (!c || !c->code_fd || !c->vars_fd)
         return fail(err, errlen, "UEFI firmware (code.fd) and NVRAM (vars.fd) are required.");
 
+    /* iOS already forbids another boot in this process. Enforce it at the C
+     * boundary too: a second create would overwrite RAM/JIT/device globals. */
+    if (!hv_winvm_ram_begin(&ram_lifetime))
+        return fail(err, errlen, "Windows VM already initialized or attempted; reopen the app before another create.");
+
     atomic_store(&stop_requested, 0);
 
     struct sigaction ill = {.sa_flags = SA_SIGINFO | SA_ONSTACK};
@@ -216,7 +223,7 @@ int hv_winvm_create(const HvWinVmConfig *c, char *err, size_t errlen) {
     if (display_layer_set && board.fb) hv_fb_metal_set_layer(board.fb, (void *)display_layer);
     atomic_store_explicit(&display_fb, board.fb, memory_order_release);
     os_unfair_lock_unlock(&display_lock);
-
+    (void)hv_winvm_ram_publish(&ram_lifetime);
     return 0;
 }
 
@@ -429,4 +436,30 @@ void hv_winvm_engine_stats(uint64_t *jit_used_bytes, uint64_t *jit_cap_bytes,
     if (jit_cap_bytes) *jit_cap_bytes = (uint64_t)m.jit.capacity * 4ull;
     if (jit_full_flushes) *jit_full_flushes = m.stats.flush_full;
     if (wfi_ticks) *wfi_ticks = m.stats.wfi_ticks;
+}
+
+/* The current WinVM engine retains its board/RAM for the process lifetime;
+ * stop is asynchronous and never releases/remaps RAM. The one-create gate
+ * above prevents another initialization from replacing those globals. Thus
+ * each successful view has a STRONGER lifetime than an individual blob lease.
+ * A future RAM teardown/remap/reusable-VM implementation MUST replace this
+ * provider and synchronize all GPU/CPU users before releasing mappings. */
+int hv_winvm_pin_guest_ram(void *unused, uint64_t pa, size_t len,
+                          void **host, void **lease) {
+    (void)unused;
+    if (host) *host = NULL;
+    if (lease) *lease = NULL;
+    if (!host || !lease || !len) return -EINVAL;
+    if (!hv_winvm_ram_ready(&ram_lifetime)) return -EAGAIN;
+    HvRam *r = hv_ram_lookup(&m, pa);
+    if (!r) return -EFAULT;
+    int e = hv_winvm_ram_range(r->pa, r->size, r->host, r->readonly, pa, len, host);
+    if (!e) *lease = &m; /* Process-owned mapping, not a temporary raw lookup. */
+    return e;
+}
+void hv_winvm_unpin_guest_ram(void *unused, void *lease) {
+    (void)unused;
+    (void)lease;
+    /* Deliberately do NOT free RAM: this owner retains all mappings until
+     * process exit. This callback does not wait for or prove GPU completion. */
 }
