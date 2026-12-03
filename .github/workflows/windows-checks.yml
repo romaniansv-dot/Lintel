@@ -95,10 +95,20 @@ jobs:
           "$RUNNER_TEMP/keyboard-tests"
           xcrun swiftc -swift-version 5 -parse-as-library windows/ios/Sources/SessionPresentation.swift windows/tests/SessionPresentationTests.swift -o "$RUNNER_TEMP/presentation-tests"
           "$RUNNER_TEMP/presentation-tests"
-          xcrun swiftc -swift-version 5 -parse-as-library windows/ios/Sources/DisplayGeometry.swift windows/tests/DisplayGeometryTests.swift -o "$RUNNER_TEMP/display-tests"
-          "$RUNNER_TEMP/display-tests"
           xcrun swiftc -swift-version 5 -parse-as-library windows/ios/Sources/ISOFileWork.swift windows/tests/ISOFileTests.swift -o "$RUNNER_TEMP/iso-tests"
           "$RUNNER_TEMP/iso-tests"
+      - name: Test display geometry and touch mapping
+        run: |
+          set -o pipefail
+          if ! xcrun swiftc -swift-version 5 -parse-as-library windows/ios/Sources/DisplayGeometry.swift windows/tests/DisplayGeometryTests.swift -o "$RUNNER_TEMP/display-tests" 2>"$RUNNER_TEMP/display-errors"; then
+            echo "::error::Display test compilation failed: $(tr '\n' ' ' < "$RUNNER_TEMP/display-errors")"
+            exit 1
+          fi
+          if ! "$RUNNER_TEMP/display-tests" >"$RUNNER_TEMP/display-output" 2>&1; then
+            echo "::error::Display test failed: $(head -c 3000 "$RUNNER_TEMP/display-output" | tr '\n' ' ')"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/display-output"
       - name: Verify Xcode generation
         run: |
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
