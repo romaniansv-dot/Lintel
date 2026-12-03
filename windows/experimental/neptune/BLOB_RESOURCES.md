@@ -96,3 +96,11 @@ through it before advertising any capability. Renderer/iOS port, Windows ARM64
 guest driver, cross-process/native resource sharing, board registration, real
 guest draw and host capture remain prerequisites. There is no iPhone or Windows
 guest GPU available here and no end-to-end acceleration claim.
+
+## Guest-window adapter
+
+`../vgpu/blob_window.c` now connects this store's aperture callbacks to the bounded `LintelGpuAperture` implementation. It provides transactional map installation and generation-checked revocation, while forwarding explicit writable-RAM pin/unpin callbacks supplied by the VM owner. A failed renderer unmap leaves the store/token/leases owned for retry, but the CPU aperture is already inaccessible. Neither the window nor the RAM provider may be destroyed/reset until `nb_close` succeeds.
+
+Sixteen additional integration cases exercise the **actual store and window code together** with a mock renderer: mapped reads/writes, overlap rejection, attach/detach, revocation before backend unmap, quarantine/retry, stale resource tokens, read-only RAM rejection, retained iovec lifetime and failed-close recovery. They run in `../vgpu/run_tests.sh` and its UBSan CI job. The native iPhone job compiles the store, window and public adapter against real engine and pinned virgl headers. The generated `virgl-version.h` is only an empty version include for compile checks; the API structures/prototypes/constants come from the actual pinned public header.
+
+This still does not attach the store to guest packet dispatch or unify its context ownership with `neptune_bridge`. Integration must first establish real renderer quiescence and failure-aware reset ordering; freeing mapped resources simply because a CPU-ring fence retired is unsafe. No production board registration, host RAM pin implementation, PCI memory BAR, 3D feature negotiation, Windows driver installation or hardware draw is added by this adapter.

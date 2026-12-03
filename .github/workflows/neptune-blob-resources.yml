@@ -21,7 +21,17 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: Strict C11, UBSan and ASan mock regression
+      - name: Check out pinned public renderer API
+        uses: actions/checkout@v4
+        with:
+          repository: utmapp/virglrenderer
+          ref: dd0652b13e589c4c124ea79123a3adcd85173f4f
+          path: upstream-virgl
+          persist-credentials: false
+      - name: Prepare version-only include for public API compile checks
+        run: printf '#pragma once\n' > upstream-virgl/src/virgl-version.h
+      - name: Strict C11, UBSan, ASan and real-header adapter regression
         env:
           SANITIZE: '1'
+          VIRGL_INCLUDE: ${{ github.workspace }}/upstream-virgl/src
         run: sh windows/experimental/neptune/test_blob_resources.sh
