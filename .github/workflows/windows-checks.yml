@@ -46,6 +46,18 @@ jobs:
         run: |
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate --spec windows/ios/project.yml
+  metal-compile:
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile the actual Metal presenter for ARM64 iOS
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=17.0 \
+            -isysroot "$SDK" -std=gnu11 -fobjc-arc -Wall -Wextra -Werror \
+            -Iwindows/devices -c windows/devices/fb_metal.m -o "$RUNNER_TEMP/fb_metal.o"
   windows-preparation-syntax:
     runs-on: windows-latest
     timeout-minutes: 10

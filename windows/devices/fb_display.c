@@ -1,4 +1,7 @@
 #include "fb_display.h"
+#include "fb_damage.h"
+#include "fw_cfg.h"
+#include "machine.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,11 +40,10 @@ static void on_ramfb_write(void *opaque, const uint8_t *data, uint32_t len) {
     uint32_t height = be32(data + 20);
     uint32_t stride = be32(data + 24);
 
-    if (width < 64 || width > 8192 || height < 64 || height > 8192) return;
-    if (stride == 0) stride = width * 4;
-    if (stride < width * 2 || stride > 65536) return;
-
-    uint64_t total_bytes = (uint64_t)stride * (height - 1) + (uint64_t)width * 4;
+    if (stride == 0 && width <= 8192) stride = width * 4;
+    size_t total_bytes = 0;
+    if (!hv_fb_valid_layout(width, height, stride, fourcc, &total_bytes) ||
+        addr > UINT64_MAX - total_bytes) return;
     void *host_ptr = hv_phys_ptr(fb->m, addr, total_bytes);
     if (!host_ptr) {
         fprintf(stderr, "winvm: ramfb ignored invalid PA 0x%llx (%ux%u stride %u)\n",
@@ -65,8 +67,12 @@ static void on_ramfb_write(void *opaque, const uint8_t *data, uint32_t len) {
 
 HvFbDisplay *hv_fb_display_create(HvMachine *m, HvFwCfg *fw_cfg) {
     HvFbDisplay *fb = calloc(1, sizeof *fb);
+    if (!fb) return NULL;
     fb->m = m;
-    pthread_mutex_init(&fb->mu, NULL);
+    if (pthread_mutex_init(&fb->mu, NULL) != 0) {
+        free(fb);
+        return NULL;
+    }
     if (fw_cfg) {
         hv_fw_cfg_add_writable_file(fw_cfg, "etc/ramfb", 28, on_ramfb_write, fb);
     }
