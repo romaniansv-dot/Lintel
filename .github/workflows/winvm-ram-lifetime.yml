@@ -36,3 +36,41 @@ jobs:
             -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -std=gnu11 -fblocks \
             -Werror=implicit-function-declaration -fsyntax-only \
             -Iwindows/core -Iwindows/devices -Iwindows/host windows/host/winvm.c
+  build-receipt:
+    # Only this isolated job gets permission to publish diagnostic receipts.
+    # It checks out and executes no source code and never exposes credentials.
+    needs: iphone-owner-compile
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const run_id = context.runId;
+            const jobs = (await github.rest.actions.listJobsForWorkflowRun({...context.repo, run_id, per_page: 20})).data.jobs;
+            const build = jobs.find(j => j.name === 'iphone-owner-compile');
+            if (!build) throw new Error('Missing source build job');
+            const sections = [
+              '### WinVM RAM owner source-build receipt',
+              `Run: ${build.html_url}`,
+              `Source commit: ${context.sha}`,
+              `Compile job: ${build.conclusion || build.status}`,
+              ...(build.steps || []).map(s => `${s.number}. ${s.name}: ${s.conclusion || s.status}`)
+            ];
+            if (build.conclusion === 'failure') {
+              const response = await github.rest.actions.downloadJobLogsForWorkflowRun({...context.repo, job_id: build.id});
+              const tail = String(response.data).replace(/\x1b\[[0-9;]*m/g, '').replace(/```/g, "'''")
+                .split('\n').slice(-100).join('\n').slice(-12000);
+              sections.push('Failure log tail (diagnostic, not a built backend):\n```text\n' + tail + '\n```');
+            }
+            const artifacts = (await github.rest.actions.listWorkflowRunArtifacts({...context.repo, run_id, per_page: 20})).data.artifacts;
+            for (const a of artifacts) sections.push(`${a.name}: artifact ${a.id} in run ${run_id}`);
+            sections.push('A source-build success is not evidence of GPU execution or Windows guest 3D. Production remains disabled.');
+            core.info(sections.join('\n\n'));
+            const prs = (await github.rest.pulls.list({...context.repo, head: `${context.repo.owner}:graphics/process-owned-guest-ram`, state: 'open', per_page: 5})).data;
+            const pr = prs.find(p => p.head.sha === context.sha || p.head.ref === 'graphics/process-owned-guest-ram');
+            if (pr) await github.rest.issues.createComment({...context.repo, issue_number: pr.number, body: sections.join('\n\n')});
