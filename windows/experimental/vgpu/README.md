@@ -1,0 +1,68 @@
+# Experimental guest virtual GPU transport
+
+This is the next implementation stage after the Neptune bridge/fence work. It adds an actual modern VirtIO PCI GPU control/cursor queue frontend and a bounded 3D packet decoder. It is not instantiated by Lintel's production board and does **not** provide working Windows 3D acceleration.
+
+## Implemented
+
+- VirtIO GPU PCI device ID `1af4:1050`, non-VGA display class, two split queues and INTx notification through the existing transport.
+- Guest resource creation, guest scatter/gather backing, validated resource transfers, one scanout, flush callbacks, and 64x64 BGRA cursor update/movement/hide callbacks. These use the existing `experimental/gpu2d` implementation, preserved here from the separate `experimental/virtio-gpu-2d` branch.
+- Caller-selected display dimensions up to 8192 per axis. The resource backend separately enforces a 64 MiB per-resource and 128 MiB aggregate CPU image budget. A configured preferred mode does not change firmware modes or the active app display.
+- A maximum of 64 requests per queue per drain. The VM's device event loop must call `lintel_vgpu_poll` to resume a bounded drain and make renderer progress. No unbounded guest-controlled loop runs inside a notify callback.
+- Owned request snapshots, readable-before-writable descriptor validation, non-overlapping response buffers, size/address overflow checks, read-only guest RAM protection, and prevalidated RAM spans before resource mutations.
+- Strict descriptor parsing is opt-in for this GPU. It checks ring span/alignment, avail-index overrun, invalid/reused heads, cycles, flags, unmapped buffers and unnegotiated indirect tables. Invalid rings request `DEVICE_NEEDS_RESET` and a config interrupt rather than replacing an outstanding request.
+- Enabled strict queues cannot be remapped under retained requests. Other devices keep their existing descriptor parser. The common transport adds a reset callback and overflow-safe buffer-copy bounds.
+
+## 3D packet path
+
+`neptune_control.c` decodes Neptune capset queries, capset-7 context creation/destruction, and bounded aligned `SUBMIT_3D` requests into the real `neptune_bridge` API. Fenced submissions retain private header metadata and a unique host request identity. A renderer timeline callback—not submission—makes a deferred response available.
+
+The protocol-bring-up binding `lintel_vgpu_bind_neptune_for_bringup` connects this decoder to the actual VirtIO control queue. A fenced request retains a **copy** of its descriptor chain, withholds its used-ring entry, and publishes the response only after the decoder returns a matching completed or failed timeline. The guest can rewrite its original descriptors without redirecting a delayed completion. Reset cancels renderer contexts and discards retained replies before clearing ring state; old callbacks must not write to a newly configured queue.
+
+Binding requires a ready, exclusively owned Neptune bridge with no live contexts or pending callbacks, and must happen before queue enable/driver startup. The renderer must outlive the GPU. All backend entry points and callback forwarding must run on the same serialized device event loop. GPU PCI accesses and polling share the frontend lock; callbacks must not re-enter the GPU. Never invoke bridge callbacks directly from an unrelated GPU worker thread; enqueue them onto the owner loop.
+
+**This bring-up binding intentionally does not change feature bits or advertised capset count.** It exists for protocol development and the integration harness, not as a Windows-driver enable switch. Normal creation exposes only `VIRTIO_F_VERSION_1`, one scanout, zero capsets, and no VIRGL/CONTEXT_INIT/RESOURCE_BLOB feature. Standard drivers will not select a 3D path. Unsupported blob/resource commands return errors rather than pretending to succeed.
+
+A successful renderer timeline is still not hardware proof: Neptune CPU timelines, including ring zero, may retire without GPU execution. The hardware-only Windows Direct3D probe from the preceding branch must eventually be run inside the actual VM and correlated with a host Metal GPU capture.
+
+## Output and lifecycle contract
+
+Frame/cursor callbacks receive pointers valid **only until the callback returns**. They must copy/consume the pixels synchronously, must not retain resource pointers, and must not re-enter the device. A NULL pointer means blank/hide. Connecting these callbacks to a lifetime-safe Metal scanout is still required. Existing RAMFB presentation is not silently repurposed or replaced.
+
+Before destroying the GPU, stop polling and guest PCI callbacks and detach its PCI slot. Do not close/reinitialize an attached renderer while the frontend still owns pending commands; reset the frontend first. Neither board registration nor a renderer startup thread is added by this patch.
+
+## Reproducible tests
+
+From the repository root:
+
+```sh
+sh windows/experimental/vgpu/run_tests.sh
+```
+
+The suite compiles the actual shared VirtIO parser, GPU resource/control implementation, PCI BAR handlers, queue frontend, Neptune bridge and 3D decoder. The engine RAM lookup and PCI registration/IRQ edges are stubbed; renderer calls in these tests are mocked. This is not a Windows guest or GPU execution test.
+
+Current local results:
+
+- 41 transport integration cases: scatter/gather, transfer/scanout/cursor, response safety, aggregate memory budget, ring wraparound, bounded drain, malformed rings, reset cleanup, actual queued Neptune submissions, deferred replies, retained-descriptor ownership, inline retirement, stale callbacks, outstanding-head reuse, and queue remap rejection.
+- 25 Neptune packet/deferred-response cases: capsets, context validation, command lengths/flags, ticket uniqueness, backpressure, cancellation, poisoned contexts, stale callbacks, and accepted-but-unfenced failure handling.
+- Existing 2D resource and control regression executables.
+
+GitHub Actions additionally runs UBSan and compiles the new sources for ARM64 iPhone against the **real** engine headers and Apple SDK. Passing CI is not proof of end-to-end guest graphics.
+
+## Still required for real Windows 3D
+
+1. Neptune blob/resource creation, attachment, import/export and coherent lifetime tracking.
+2. Guest-visible host-memory aperture mapping/unmapping and resource/texture sharing.
+3. Matching Windows ARM64 graphics drivers and proper driver/feature negotiation.
+4. A supported in-process iOS renderer/Metal integration; the inspected upstream macOS proxy/helper-process setup is not a drop-in iOS backend.
+5. Production board/device registration, scheduling and failure recovery after all prerequisites are implemented.
+6. Signed device build, Windows guest draw/readback and physical host GPU validation.
+
+Do not merge this as a completed GPU feature or label the app “Windows 3D accelerated.”
+
+## Shared-memory aperture primitive
+
+`aperture.c` provides a bounded, non-owning mapping registry for a future guest-visible GPU host-memory window. It validates page-aligned offsets, rounded reservation overlap, exact blob byte bounds, source mapping sizes, host/guest address overflow, slot exhaustion and generation exhaustion. Generation-checked removal prevents stale cleanup from removing a newer mapping of the same resource ID. Reset preserves the monotonic generation counter.
+
+Scalar little-endian reads/writes support widths 1/2/4/8. Aligned shared command-ring words use host acquire/release atomics; unaligned accesses are bytewise, not word-atomic. Unmapped space, page padding and accesses crossing a blob's actual byte extent cannot expose adjacent host data. The owning device lock must serialize map changes and MMIO accesses, and the aperture entry must be removed before the renderer unmaps/frees its host pointer. This primitive does not take ownership or make an untrusted host pointer safe by itself.
+
+There are 22 additional mapping/access regression cases, including 100000 producer/renderer-reader publication checks. These exercise CPU shared-memory ordering, **not GPU completion or Windows rendering**. The primitive is compiled/tested but does not yet register a PCI shared-memory BAR or advertise RESOURCE_BLOB; the separately developed blob-resource manager must be integrated with it first.

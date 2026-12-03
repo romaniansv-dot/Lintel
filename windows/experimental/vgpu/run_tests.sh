@@ -1,0 +1,34 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
+build=$(mktemp -d)
+trap 'rm -rf "$build"' EXIT HUP INT TERM
+cd "$root"
+cc=${CC:-cc}
+# CFLAGS intentionally expands into compiler options; no eval is used.
+$cc -std=c11 -Wall -Wextra -Werror -pthread ${CFLAGS:-} \
+  -include windows/experimental/vgpu/tests/test_engine.h \
+  -Iwindows/core -Iwindows/devices -Iwindows/experimental/vgpu \
+  windows/devices/virtio.c windows/experimental/neptune/neptune_bridge.c \
+  windows/experimental/vgpu/neptune_control.c \
+  windows/experimental/gpu2d/gpu2d.c windows/experimental/gpu2d/control.c \
+  windows/experimental/vgpu/vgpu.c windows/experimental/vgpu/tests/test_transport.c \
+  -o "$build/transport"
+"$build/transport"
+$cc -std=c11 -Wall -Wextra -Werror ${CFLAGS:-} -Iwindows/experimental/vgpu \
+  windows/experimental/neptune/neptune_bridge.c windows/experimental/vgpu/neptune_control.c \
+  windows/experimental/vgpu/tests/test_neptune_control.c -o "$build/neptune-control"
+"$build/neptune-control"
+$cc -std=c11 -Wall -Wextra -Werror ${CFLAGS:-} \
+  windows/experimental/gpu2d/gpu2d.c windows/experimental/gpu2d/test_gpu2d.c -o "$build/resource"
+"$build/resource"
+$cc -std=c11 -Wall -Wextra -Werror ${CFLAGS:-} \
+  windows/experimental/gpu2d/gpu2d.c windows/experimental/gpu2d/control.c \
+  windows/experimental/gpu2d/test_control.c -o "$build/control"
+"$build/control"
+
+$cc -std=c11 -Wall -Wextra -Werror -pthread ${CFLAGS:-} -Iwindows/experimental/vgpu \
+  windows/experimental/vgpu/aperture.c windows/experimental/vgpu/tests/test_aperture.c \
+  -o "$build/aperture"
+"$build/aperture"
