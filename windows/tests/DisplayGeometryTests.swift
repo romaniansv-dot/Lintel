@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 @main struct DisplayGeometryTests {
     static func near(_ a: CGFloat, _ b: CGFloat) { precondition(abs(a-b) < 0.0001, "\(a) != \(b)") }
     static func main() {

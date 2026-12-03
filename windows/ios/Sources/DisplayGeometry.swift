@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 // Keep hit testing in exactly the same fit/cover geometry as the Metal quad.
 enum DisplayGeometry {
