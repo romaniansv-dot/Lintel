@@ -104,3 +104,15 @@ guest GPU available here and no end-to-end acceleration claim.
 Sixteen additional integration cases exercise the **actual store and window code together** with a mock renderer: mapped reads/writes, overlap rejection, attach/detach, revocation before backend unmap, quarantine/retry, stale resource tokens, read-only RAM rejection, retained iovec lifetime and failed-close recovery. They run in `../vgpu/run_tests.sh` and its UBSan CI job. The native iPhone job compiles the store, window and public adapter against real engine and pinned virgl headers. The generated `virgl-version.h` is only an empty version include for compile checks; the API structures/prototypes/constants come from the actual pinned public header.
 
 This still does not attach the store to guest packet dispatch or unify its context ownership with `neptune_bridge`. Integration must first establish real renderer quiescence and failure-aware reset ordering; freeing mapped resources simply because a CPU-ring fence retired is unsafe. No production board registration, host RAM pin implementation, PCI memory BAR, 3D feature negotiation, Windows driver installation or hardware draw is added by this adapter.
+
+
+## Unified controller follow-up
+
+The separate-owner limitation above is now addressed for a **standalone,
+exclusive blob-only controller** by `../vgpu/device_control.c`: NbStore owns
+native contexts and the bridge explicitly borrows them. See
+`../vgpu/DEVICE_CONTROL.md` for the mandatory real CPU/GPU quiescence callback,
+retryable error-returning lifecycle, resource namespace contract, wire layouts
+and integrated tests. This does not bind resources to the production transport
+or supply actual backend quiescence. The old void VirtIO reset remains unsuitable
+for resource cleanup; no new feature is advertised.

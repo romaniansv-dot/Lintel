@@ -47,7 +47,10 @@ int nb_open(NbStore **out,const NbApi *a,const NbMemory *m) {
     s->api=*a; s->memory=*m; *out=s; return 0;
 }
 int nb_context_create(NbStore *s,uint32_t id,NbToken *out) {
-    if(!s || !out || !id || id>INT_MAX) return -EINVAL;
+    return nb_context_create_named(s,id,"",0,out);
+}
+int nb_context_create_named(NbStore *s,uint32_t id,const char *name,size_t length,NbToken *out) {
+    if(!s || !out || !id || id>INT_MAX || length>64 || (length && !name)) return -EINVAL;
     Context *c=NULL;
     for(unsigned i=0;i<NB_MAX_CONTEXTS;i++) {
         if(s->contexts[i].id==id) return -EEXIST;
@@ -55,7 +58,8 @@ int nb_context_create(NbStore *s,uint32_t id,NbToken *out) {
     }
     if(!c) return -ENOSPC;
     if(s->serial==UINT64_MAX) return -EOVERFLOW;
-    int e=s->api.context_create(id,7,0,""); if(e) return e;
+    char safe[65]={0}; if(length) memcpy(safe,name,length);
+    int e=s->api.context_create(id,7,(uint32_t)length,safe); if(e) return e;
     *c=(Context){id,++s->serial}; *out=c->token; return 0;
 }
 int nb_create(NbStore *s,uint32_t id,NbToken context,uint32_t mem,

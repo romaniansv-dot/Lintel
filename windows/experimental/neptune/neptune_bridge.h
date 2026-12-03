@@ -49,6 +49,7 @@ typedef struct {
     uint32_t cap_version, cap_size;
     uint32_t contexts[LINTEL_NEPTUNE_MAX_CONTEXTS];
     uint8_t poisoned[LINTEL_NEPTUNE_MAX_CONTEXTS];
+    uint8_t borrowed[LINTEL_NEPTUNE_MAX_CONTEXTS];
     LintelNeptunePending pending[LINTEL_NEPTUNE_MAX_PENDING];
     /* Preserved across close/open. Never recycle a backend cookie, including
      * after a context reset. Zero-initialize the bridge only once. */
@@ -64,6 +65,11 @@ int lintel_neptune_open_virglrenderer(LintelNeptune *n);
 void lintel_neptune_close(LintelNeptune *n);
 int lintel_neptune_caps(LintelNeptune *n, uint32_t version, void *output, size_t len);
 int lintel_neptune_context_create(LintelNeptune *n, uint32_t id, const char *name, size_t len);
+/* Borrow an already-created capset-7 context. External owner MUST quiesce
+ * CPU/GPU users and release resources before destroying the native context.
+ * destroy/close only forget borrowed contexts and cancel pending completions;
+ * they NEVER call context_destroy for them. No ownership transfer or singleton. */
+int lintel_neptune_context_borrow(LintelNeptune *, uint32_t id);
 int lintel_neptune_context_destroy(LintelNeptune *n, uint32_t id);
 /* Input is copied into a private aligned buffer; a successful return means
  * accepted by the backend, not GPU completion. Real fences remain required. */
