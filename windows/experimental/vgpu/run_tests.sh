@@ -32,3 +32,9 @@ $cc -std=c11 -Wall -Wextra -Werror -pthread ${CFLAGS:-} -Iwindows/experimental/v
   windows/experimental/vgpu/aperture.c windows/experimental/vgpu/tests/test_aperture.c \
   -o "$build/aperture"
 "$build/aperture"
+
+$cc -std=c11 -Wall -Wextra -Werror ${CFLAGS:-} -Iwindows/experimental/vgpu \
+  windows/experimental/neptune/blob_resources.c windows/experimental/vgpu/aperture.c \
+  windows/experimental/vgpu/blob_window.c windows/experimental/vgpu/tests/test_blob_window.c \
+  -o "$build/blob-window"
+"$build/blob-window"
