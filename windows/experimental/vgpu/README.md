@@ -8,7 +8,7 @@ This is the next implementation stage after the Neptune bridge/fence work. It ad
 - Guest resource creation, guest scatter/gather backing, validated resource transfers, one scanout, flush callbacks, and 64x64 BGRA cursor update/movement/hide callbacks. These use the existing `experimental/gpu2d` implementation, preserved here from the separate `experimental/virtio-gpu-2d` branch.
 - Caller-selected display dimensions up to 8192 per axis. The resource backend separately enforces a 64 MiB per-resource and 128 MiB aggregate CPU image budget. A configured preferred mode does not change firmware modes or the active app display.
 - A maximum of 64 requests per queue per drain. The VM's device event loop must call `lintel_vgpu_poll` to resume a bounded drain and make renderer progress. No unbounded guest-controlled loop runs inside a notify callback.
-- Owned request snapshots, readable-before-writable descriptor validation, non-overlapping response buffers, size/address overflow checks, and prevalidated RAM spans before resource mutations.
+- Owned request snapshots, readable-before-writable descriptor validation, non-overlapping response buffers, size/address overflow checks, read-only guest RAM protection, and prevalidated RAM spans before resource mutations.
 - Strict descriptor parsing is opt-in for this GPU. It checks ring span/alignment, avail-index overrun, invalid/reused heads, cycles, flags, unmapped buffers and unnegotiated indirect tables. Invalid rings request `DEVICE_NEEDS_RESET` and a config interrupt rather than replacing an outstanding request.
 - Enabled strict queues cannot be remapped under retained requests. Other devices keep their existing descriptor parser. The common transport adds a reset callback and overflow-safe buffer-copy bounds.
 
@@ -42,7 +42,7 @@ The suite compiles the actual shared VirtIO parser, GPU resource/control impleme
 
 Current local results:
 
-- 38 transport integration cases: scatter/gather, transfer/scanout/cursor, response safety, aggregate memory budget, ring wraparound, bounded drain, malformed rings, reset cleanup, actual queued Neptune submissions, deferred replies, retained-descriptor ownership, inline retirement, stale callbacks, outstanding-head reuse, and queue remap rejection.
+- 41 transport integration cases: scatter/gather, transfer/scanout/cursor, response safety, aggregate memory budget, ring wraparound, bounded drain, malformed rings, reset cleanup, actual queued Neptune submissions, deferred replies, retained-descriptor ownership, inline retirement, stale callbacks, outstanding-head reuse, and queue remap rejection.
 - 25 Neptune packet/deferred-response cases: capsets, context validation, command lengths/flags, ticket uniqueness, backpressure, cancellation, poisoned contexts, stale callbacks, and accepted-but-unfenced failure handling.
 - Existing 2D resource and control regression executables.
 

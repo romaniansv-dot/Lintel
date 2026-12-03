@@ -14,6 +14,19 @@ static uint32_t frame_w,frame_h,cursor_x,cursor_y;
 static uint8_t frame_first,cursor_first;
 static int cursor_visible;
 static uint32_t cases;
+static uint64_t readonly_start;
+HvRam *hv_ram_lookup(HvMachine *m,uint64_t address) {
+    static HvRam ram;
+    if(address>=m->size) return NULL;
+    ram=(HvRam){.pa=0,.size=m->size,.host=m->ram};
+    if(readonly_start) {
+        if(address>=readonly_start) {
+            ram.pa=readonly_start;ram.size=m->size-readonly_start;
+            ram.host=m->ram+readonly_start;ram.readonly=1;
+        } else ram.size=readonly_start;
+    }
+    return &ram;
+}
 void *hv_phys_ptr(HvMachine *m,uint64_t address,uint64_t length) {
     if(address>m->size || length>m->size-address) return NULL;
     return m->ram+address;
@@ -52,6 +65,7 @@ static void queue(unsigned qi,unsigned size) {
 }
 static void setup(void) {
     if(gpu) {memset(&bus,0,sizeof bus);lintel_vgpu_destroy(gpu);free(machine.ram);}
+    readonly_start=0;
     machine=(HvMachine){.ram=calloc(1,1024*1024),.size=1024*1024};assert(machine.ram);
     memset(&bus,0,sizeof bus);
     LintelVGpuOutput output={.frame=frame,.cursor=cursor};
@@ -191,6 +205,14 @@ int main(void) {
     assert(issue(40,24)==0x1201);cases++;
     begin(0x102);w32(0x10018,1);assert(issue(32,24)==0x1100);
     create_resource(5,1,1);cases++;
+    setup();readonly_start=0xf0000;begin(0x100);
+    descriptor(0,0,0x10000,24,1,1);descriptor(0,1,0xf0000,408,2,0);
+    available(0,0);mmio(0x3000,0,2);assert(v->status&0x40);cases++;
+    setup();readonly_start=0x4000;descriptor(0,0,0x1000,24,0,0);
+    available(0,0);mmio(0x3000,0,2);assert(v->status&0x40);cases++;
+    setup();readonly_start=0xf0000;begin(0x100);
+    descriptor(0,0,0x10000,24,1,1);descriptor(0,1,0xeffff,408,2,0);
+    available(0,0);mmio(0x3000,0,2);assert(v->status&0x40);cases++;
     setup3d();assert(lintel_vgpu_bind_neptune_for_bringup(gpu,&npt)<0);cases++;
     uint16_t before=deferred_submit();
     assert(r16(v->q[0].used+2)==before && v->q[0].out[0]);cases++;

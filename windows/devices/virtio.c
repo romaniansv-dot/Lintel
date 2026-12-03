@@ -181,6 +181,13 @@ static int broken_ring(HvVirtio *v) {
     return -1;
 }
 
+static int strict_guest_writable(HvVirtio *v,uint64_t address,uint64_t length) {
+    if(address>UINT64_MAX-length) return 0;
+    HvRam *ram=hv_ram_lookup(v->m,address);
+    return ram && !ram->readonly && address>=ram->pa && address-ram->pa<=ram->size &&
+           length<=ram->size-(address-ram->pa) && hv_phys_ptr(v->m,address,length);
+}
+
 static int strict_virtq_pop(HvVirtio *v, int qi, HvVirtqElem *e) {
     if (!v || !e || qi < 0 || qi >= v->nq || qi >= HV_VIRTQ_MAX) return -1;
     HvVirtq *q = &v->q[qi];
@@ -196,7 +203,7 @@ static int strict_virtq_pop(HvVirtio *v, int qi, HvVirtqElem *e) {
     if (q->last_avail == idx) return 0;
     if ((uint16_t)(idx-q->last_avail) > q->size) return broken_ring(v);
     if (!hv_phys_ptr(v->m,q->desc,16u*q->size) ||
-        !hv_phys_ptr(v->m,q->used,4u+8u*q->size)) return broken_ring(v);
+        !strict_guest_writable(v,q->used,4u+8u*q->size)) return broken_ring(v);
     uint16_t head = __atomic_load_n(&avail[2+q->last_avail%q->size],__ATOMIC_RELAXED);
     if (head >= q->size || q->out[head]) return broken_ring(v);
     HvVirtqElem candidate = {.head=head};
@@ -213,7 +220,8 @@ static int strict_virtq_pop(HvVirtio *v, int qi, HvVirtqElem *e) {
         /* Indirect descriptors are not advertised. Never follow unnegotiated
          * guest tables, cycles, or reserved descriptor flags. */
         if ((flags & ~(DESC_F_NEXT|DESC_F_WRITE)) ||
-            addr>UINT64_MAX-len || (len && !hv_phys_ptr(v->m,addr,len)))
+            addr>UINT64_MAX-len || (len && !hv_phys_ptr(v->m,addr,len)) ||
+            ((flags&DESC_F_WRITE) && len && !strict_guest_writable(v,addr,len)))
             return broken_ring(v);
         candidate.seg[candidate.nseg++] = (HvVirtqSeg){addr,len,(flags&DESC_F_WRITE)!=0};
         if (!(flags&DESC_F_NEXT)) {
@@ -295,6 +303,10 @@ int hv_virtq_pop(HvVirtio *v,int qi,HvVirtqElem *e) {
 void hv_virtq_push(HvVirtio *v, int qi, const HvVirtqElem *e, uint32_t written) {
     if (!v || !e || qi < 0 || qi >= v->nq || qi >= HV_VIRTQ_MAX) return;
     HvVirtq *q = &v->q[qi];
+    if(v->strict_queues && ((v->status&0xc0) ||
+       !strict_guest_writable(v,q->used,4u+8u*q->size))) {
+        (void)broken_ring(v);return;
+    }
     if (!q->size || q->size > HV_VIRTQ_MAX_SIZE || e->head >= q->size || !q->out[e->head]) {
         /* Not something the driver gave us (or given back already): pushing it
            would corrupt its free list. */
@@ -330,6 +342,7 @@ static uint32_t copy(HvVirtio *v, const HvVirtqElem *e, int writable, uint32_t o
         uint32_t n = g->len - off;
         if (n > len - done) n = len - done;
         if (g->addr > UINT64_MAX-off || g->addr+off > UINT64_MAX-n) break;
+        if (writable && v->strict_queues && !strict_guest_writable(v,g->addr+off,n)) break;
         uint8_t *p = hv_phys_ptr(v->m, g->addr + off, n);
         if (!p) break;
         if (writable) memcpy(p, buf + done, n);

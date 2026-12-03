@@ -8,6 +8,8 @@
 #include <stdint.h>
 #include <stddef.h>
 typedef struct HvMachine {uint8_t *ram;size_t size;} HvMachine;
+typedef struct HvRam {uint64_t pa,size;uint8_t *host;int readonly;} HvRam;
+HvRam *hv_ram_lookup(HvMachine *,uint64_t);
 typedef struct HvGic HvGic;
 typedef struct HvGicIts HvGicIts;
 void *hv_phys_ptr(HvMachine *,uint64_t,uint64_t);
