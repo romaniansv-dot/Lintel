@@ -16,3 +16,5 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -g gpu2d.c test_gpu2d.c -o test_gpu2d
           ./test_gpu2d
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -g gpu2d.c control.c test_control.c -o test_control
+          ./test_control
