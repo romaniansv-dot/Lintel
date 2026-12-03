@@ -305,6 +305,7 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
 }
 
 struct MetalDisplayView: UIViewRepresentable {
+    @AppStorage("lintel.sharpDisplay") var sharpDisplay = true
     var fillScreen: Bool
     @Binding var trackpadMode: Bool
     @Binding var rightClickArmed: Bool
@@ -327,6 +328,7 @@ struct MetalDisplayView: UIViewRepresentable {
     func updateUIView(_ uiView: MetalCanvasUIView, context: Context) {
         uiView.fillScreen = fillScreen
         lintel_set_display_fill(fillScreen ? 1 : 0)
+        lintel_set_display_sharp(sharpDisplay ? 1 : 0)
         uiView.trackpadMode = trackpadMode
         uiView.rightClickArmed = rightClickArmed
         uiView.onThreeFingerTap = onThreeFingerTap

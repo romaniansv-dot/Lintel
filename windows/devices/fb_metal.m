@@ -11,9 +11,12 @@
 #include <string.h>
 
 #include "fb_display.h"
+#include "fb_frame_hash.h"
 
 static _Atomic(int) lintel_fill_screen = 0;
 void lintel_set_display_fill(int fill) { atomic_store_explicit(&lintel_fill_screen, !!fill, memory_order_relaxed); }
+static _Atomic(int) lintel_sharp_screen = 1;
+void lintel_set_display_sharp(int sharp) { atomic_store_explicit(&lintel_sharp_screen, !!sharp, memory_order_relaxed); }
 
 static NSString *const kFbShaderSource =
     @"#include <metal_stdlib>\n"
@@ -30,9 +33,10 @@ static NSString *const kFbShaderSource =
      "    o.uv  = uvs[vid];\n"
      "    return o;\n"
      "}\n"
-     "fragment float4 fb_fs(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {\n"
-     "    constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);\n"
-     "    float4 c = tex.sample(s, in.uv);\n"
+     "fragment float4 fb_fs(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]], constant uint &sharp [[buffer(0)]]) {\n"
+     "    constexpr sampler smooth(mag_filter::linear, min_filter::linear, address::clamp_to_edge);\n"
+     "    constexpr sampler crisp(mag_filter::nearest, min_filter::nearest, address::clamp_to_edge);\n"
+     "    float4 c = sharp ? tex.sample(crisp, in.uv) : tex.sample(smooth, in.uv);\n"
      "    return float4(c.rgb, 1.0);\n"
      "}\n";
 
@@ -48,9 +52,11 @@ static NSString *const kFbShaderSource =
     uint32_t texW, texH;
     dispatch_source_t timer;
     _Atomic(uint64_t) framesPresented;
-    uint64_t lastHash;
+    uint64_t stripeHashes[4];
+    unsigned scanPhase;
     CGSize lastDrawableSize;
     int lastFill;
+    int lastSharp;
 }
 - (instancetype)initWithDisplay:(HvFbDisplay *)display;
 - (void)setTargetLayer:(CAMetalLayer *)newLayer;
@@ -83,9 +89,11 @@ static NSString *const kFbShaderSource =
 - (void)setTargetLayer:(CAMetalLayer *)newLayer {
     os_unfair_lock_lock(&lock);
     layer = newLayer;
-    lastHash = 0;
+    memset(stripeHashes, 0, sizeof(stripeHashes));
+    scanPhase = 0;
     lastDrawableSize = CGSizeZero;
     lastFill = -1;
+    lastSharp = -1;
     if (layer && device) {
         dispatch_block_t cfg = ^{
             newLayer.device = self->device;
@@ -112,20 +120,6 @@ static NSString *const kFbShaderSource =
     os_unfair_lock_unlock(&lock);
 }
 
-static uint64_t quick_frame_hash(const uint8_t *px, uint32_t w, uint32_t h, uint32_t stride) {
-    uint64_t hash = ((uint64_t)w << 32) ^ h ^ stride;
-    uint32_t step_y = h > 128 ? h / 128 : 1;
-    for (uint32_t y = 0; y < h; y += step_y) {
-        const uint64_t *row = (const uint64_t *)(px + (size_t)y * stride);
-        uint32_t qwords = (w * 4) / 8;
-        uint32_t step_x = qwords > 64 ? qwords / 64 : 1;
-        for (uint32_t x = 0; x < qwords; x += step_x) {
-            hash = (hash ^ row[x]) * 0x9e3779b97f4a7c15ull;
-        }
-    }
-    return hash ? hash : 1;
-}
-
 - (void)tick {
     @autoreleasepool {
         const uint8_t *px = NULL;
@@ -145,10 +139,12 @@ static uint64_t quick_frame_hash(const uint8_t *px, uint32_t w, uint32_t h, uint
             return;
         }
 
-        uint64_t hval = quick_frame_hash(px, w, h, stride);
+        unsigned stripe = scanPhase++ % 4;
+        uint64_t hval = hv_fb_stripe_hash(px, w, h, stride, stripe);
         BOOL sizeChanged = !CGSizeEqualToSize(dsize, lastDrawableSize);
         int fill = atomic_load_explicit(&lintel_fill_screen, memory_order_relaxed);
-        if (hval == lastHash && !sizeChanged && fill == lastFill && texW == w && texH == h) {
+        int sharp = atomic_load_explicit(&lintel_sharp_screen, memory_order_relaxed);
+        if (hval == stripeHashes[stripe] && !sizeChanged && fill == lastFill && sharp == lastSharp && texW == w && texH == h) {
             os_unfair_lock_unlock(&lock);
             return;
         }
@@ -194,14 +190,17 @@ static uint64_t quick_frame_hash(const uint8_t *px, uint32_t w, uint32_t h, uint
         [enc setRenderPipelineState:pipeline];
         [enc setVertexBytes:scale length:sizeof(scale) atIndex:0];
         [enc setFragmentTexture:texture atIndex:0];
+        uint32_t sharpFlag = sharp ? 1u : 0u;
+        [enc setFragmentBytes:&sharpFlag length:sizeof(sharpFlag) atIndex:0];
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
         [enc endEncoding];
         [cb presentDrawable:drawable];
         [cb commit];
 
-        lastHash = hval;
+        stripeHashes[stripe] = hval;
         lastDrawableSize = dsize;
         lastFill = fill;
+        lastSharp = sharp;
         atomic_fetch_add_explicit(&framesPresented, 1, memory_order_relaxed);
         os_unfair_lock_unlock(&lock);
     }

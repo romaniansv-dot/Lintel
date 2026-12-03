@@ -27,6 +27,10 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Iwindows/ios/Sources/Native windows/tests/test_ram_plan.c -o /tmp/test-ram-plan
           /tmp/test-ram-plan
+      - name: Test display change detection
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Iwindows/devices windows/tests/test_fb_frame_hash.c -o /tmp/test-fb-frame-hash
+          /tmp/test-fb-frame-hash
       - name: Check CPU signal-stack cleanup over restarts
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Iwindows/host windows/tests/test_cpu_altstack.c -o /tmp/test-cpu-altstack

@@ -4,6 +4,7 @@
 #import <QuartzCore/QuartzCore.h>
 
 void lintel_set_display_fill(int fill);
+void lintel_set_display_sharp(int sharp);
 
 NS_ASSUME_NONNULL_BEGIN
 

@@ -91,7 +91,7 @@ static char g_status[256] = "Not initialized";
 /* Try the selected size first rather than reserving a fixed 4.5 GiB pool.
  * Reserve some physical RAM for iOS. A successful virtual mapping is not a
  * guarantee that the OS will allow the guest to use every page. */
-static void prealloc_ledger_exempt_ram(uint64_t requested_mb) {
+static void prealloc_ledger_exempt_ram(uint64_t requested_mb, bool try_maximum) {
     if (g_guest_ram) return;
     uint64_t phys_mem = 0;
     size_t len = sizeof phys_mem;
@@ -99,7 +99,8 @@ static void prealloc_ledger_exempt_ram(uint64_t requested_mb) {
         WINIOS_LOG("physical memory unavailable; skipping guest RAM preallocation");
         return;
     }
-    uint64_t mb = winios_ram_first_attempt(requested_mb, phys_mem >> 20);
+    uint64_t mb = try_maximum ? winios_ram_max_first_attempt(requested_mb, phys_mem >> 20)
+                              : winios_ram_first_attempt(requested_mb, phys_mem >> 20);
     while (mb >= 2048) {
         uint8_t *p = hv_alloc_no_footprint(mb << 20);
         if (p) {
@@ -202,7 +203,7 @@ static bool jit_selftest(const WinIosDualMapping *m) {
     return true;
 }
 
-bool winios_jit_acquire(size_t bytes, bool detach_after, uint64_t requested_ram_mb) {
+bool winios_jit_acquire(size_t bytes, bool detach_after, uint64_t requested_ram_mb, bool try_maximum) {
     if (atomic_load(&g_jit_live)) return true;
     if (bytes == 0) bytes = WINIOS_JIT_DEFAULT_BYTES;
     bytes = (bytes + 0x3fffu) & ~(size_t)0x3fffu;
@@ -312,7 +313,7 @@ bool winios_jit_acquire(size_t bytes, bool detach_after, uint64_t requested_ram_
     }
 
     g_mapping = m;
-    prealloc_ledger_exempt_ram(requested_ram_mb);
+    prealloc_ledger_exempt_ram(requested_ram_mb, try_maximum);
 
     if (detach_after) {
         WINIOS_LOG("detaching debugger; %zu MiB RX=%p RW=%p, GuestRAM=%llu MiB stays live",

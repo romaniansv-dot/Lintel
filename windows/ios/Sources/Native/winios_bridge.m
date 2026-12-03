@@ -176,7 +176,10 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
 - (BOOL)tryAcquireJIT:(BOOL)detachAfter {
     NSInteger selected = [[NSUserDefaults standardUserDefaults] integerForKey:@"lintel.ramMB"];
     if (selected < 2048) selected = 4096;
-    BOOL ok = winios_jit_acquire(WINIOS_JIT_DEFAULT_BYTES, detachAfter, (uint64_t)selected);
+    uint64_t physicalMB = [NSProcessInfo processInfo].physicalMemory >> 20;
+    uint64_t maximumMB = (physicalMB / 256) * 256;
+    BOOL tryMaximum = maximumMB >= 2048 && (uint64_t)selected == maximumMB;
+    BOOL ok = winios_jit_acquire(WINIOS_JIT_DEFAULT_BYTES, detachAfter, (uint64_t)selected, tryMaximum);
     dispatch_async(_diagQueue, ^{
         [self writeDiagnosticsSnapshot];
     });

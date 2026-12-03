@@ -258,6 +258,7 @@ struct LintelSettings: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("lintel.cpus") private var cpus = min(4, ProcessInfo.processInfo.activeProcessorCount)
     @AppStorage("lintel.ramMB") private var ramMB = 4096
+    @AppStorage("lintel.sharpDisplay") private var sharpDisplay = true
     @AppStorage("lintel.microphone") private var microphone = false
     @AppStorage("lintel.networkDisabled") private var networkDisabled = false
     @State private var driverPicker = false
@@ -275,9 +276,14 @@ struct LintelSettings: View {
                     Text("Up to 8 virtual cores. More cores can increase heat or slow the device; 4 is a good starting point.").font(.footnote).foregroundStyle(.secondary)
                     Stepper("Memory: \(ramMB) MB", value: $ramMB, in: 2048...maxMemory, step: 256)
                     Button("Use maximum memory") { ramMB = maxMemory }
-                    Text("Lintel tries the selected amount and will use less if its reserved pool is smaller. Set memory before enabling JIT; reopen Lintel to increase an already reserved pool. 4 GB or more is recommended for Windows 11. High memory use can make iOS close the app.")
+                    Text("Maximum tries all detected physical memory, but iOS and Lintel also need RAM. iOS may close the app or it may run slower under pressure. Allocation can fall back to less. Set memory before enabling JIT; reopen Lintel to change the reserved pool. 4 GB or more is recommended for Windows 11.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }.disabled(locked)
+                Section("Display") {
+                    Toggle("Sharp display scaling", isOn: $sharpDisplay)
+                    Text("Makes enlarged pixels sharper; it does not change Windows resolution. In Windows, check Settings → System → Display for available resolutions.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("Guest access") {
                     Toggle("Microphone sharing", isOn: $microphone).disabled(locked)
                         .onChange(of: microphone) { _, enabled in
