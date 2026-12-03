@@ -14,7 +14,7 @@ concurrency:
 jobs:
   iphone-source-build:
     runs-on: macos-26-intel
-    timeout-minutes: 45
+    timeout-minutes: 120
     env:
       JOBS: '3'
     steps:
@@ -70,7 +70,7 @@ jobs:
           echo "xcode=$(xcodebuild -version | tr '\n ' '--')" >> "$GITHUB_OUTPUT"
       - name: Restore only installed target LLVM libraries and headers
         id: llvm-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: build/ios-dxmt/llvm-ios
           key: llvm15-iphone-arm64-v1-${{ runner.os }}-${{ steps.tools.outputs.xcode }}-${{ steps.tools.outputs.sdk }}-${{ hashFiles('ci/ios-dxmt/build-llvm.sh', 'ci/ios-dxmt/pins.json') }}
@@ -80,6 +80,12 @@ jobs:
         run: |
           set -euo pipefail
           bash ci/ios-dxmt/build-llvm.sh 2>&1 | tee build/ios-dxmt/logs/llvm.txt
+      - name: Save completed target LLVM before backend compilation
+        if: steps.llvm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/ios-dxmt/llvm-ios
+          key: ${{ steps.llvm-cache.outputs.cache-primary-key }}
       - name: Compile and link real iPhone DXMT; validate and package
         shell: bash
         run: |
@@ -128,9 +134,10 @@ jobs:
               `Compile job: ${build.conclusion || build.status}`,
               ...(build.steps || []).map(s => `${s.number}. ${s.name}: ${s.conclusion || s.status}`)
             ];
-            if (build.conclusion === 'failure') {
+            if (['failure', 'cancelled', 'timed_out'].includes(build.conclusion)) {
               const response = await github.rest.actions.downloadJobLogsForWorkflowRun({...context.repo, job_id: build.id});
-              const tail = String(response.data).replace(/\x1b\[[0-9;]*m/g, '').replace(/```/g, "'''")
+              const raw = typeof response.data === 'string' ? response.data : Buffer.from(response.data).toString('utf8');
+              const tail = raw.replace(/\x1b\[[0-9;]*m/g, '').replace(/```/g, "'''")
                 .split('\n').slice(-100).join('\n').slice(-12000);
               sections.push('Failure log tail (diagnostic, not a built backend):\n```text\n' + tail + '\n```');
             }
