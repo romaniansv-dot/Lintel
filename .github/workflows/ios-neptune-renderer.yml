@@ -1,0 +1,106 @@
+name: Experimental iPhone Neptune renderer build
+on:
+  workflow_dispatch:
+  push:
+    branches: [graphics/ios-neptune-renderer]
+    paths: ['ci/ios-neptune/**', '.github/workflows/ios-neptune-renderer.yml']
+  pull_request:
+    paths: ['ci/ios-neptune/**', '.github/workflows/ios-neptune-renderer.yml']
+permissions:
+  contents: read
+concurrency:
+  group: ios-neptune-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  iphone-renderer-build:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: utmapp/virglrenderer
+          ref: dd0652b13e589c4c124ea79123a3adcd85173f4f
+          path: upstream-virgl
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: utmapp/libepoxy
+          ref: bf98587477fe68d07b93319ece7b40a7d0e2eabe
+          path: upstream-epoxy
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: osy/directx-native
+          ref: 942bd55dc51c06ec6b905bbf64ebab8e913aed43
+          path: upstream-virgl/subprojects/directx-native
+          persist-credentials: false
+      - name: Build tools
+        run: |
+          set -euo pipefail
+          python3 -m venv build-tools
+          build-tools/bin/pip install meson==1.10.0 ninja==1.13.0 PyYAML==6.0.3
+          echo "$PWD/build-tools/bin" >> "$GITHUB_PATH"
+          command -v pkg-config || brew install pkgconf
+          mkdir -p build/ios-neptune/logs
+          xcodebuild -version
+      - name: Compile real iPhone renderer and public link smoke
+        run: |
+          set -euo pipefail
+          bash ci/ios-neptune/build.sh 2>&1 | tee build/ios-neptune/logs/build.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neptune-iphoneos-arm64-unsigned
+          path: build/ios-neptune/neptune-iphoneos-arm64-unsigned.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-neptune-build-diagnostics
+          path: |
+            build/ios-neptune/logs
+            build/ios-neptune/epoxy/meson-logs
+            build/ios-neptune/renderer/meson-logs
+          if-no-files-found: ignore
+          retention-days: 7
+  build-receipt:
+    # Only this isolated job gets permission to publish diagnostic receipts.
+    # It checks out and executes no source code and never exposes credentials.
+    needs: iphone-renderer-build
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const run_id = context.runId;
+            const jobs = (await github.rest.actions.listJobsForWorkflowRun({...context.repo, run_id, per_page: 20})).data.jobs;
+            const build = jobs.find(j => j.name === 'iphone-renderer-build');
+            if (!build) throw new Error('Missing source build job');
+            const sections = [
+              '### iPhone Neptune source-build receipt',
+              `Run: ${build.html_url}`,
+              `Source commit: ${context.sha}`,
+              `Compile job: ${build.conclusion || build.status}`,
+              ...(build.steps || []).map(s => `${s.number}. ${s.name}: ${s.conclusion || s.status}`)
+            ];
+            if (build.conclusion === 'failure') {
+              const response = await github.rest.actions.downloadJobLogsForWorkflowRun({...context.repo, job_id: build.id});
+              const tail = String(response.data).replace(/\x1b\[[0-9;]*m/g, '').replace(/```/g, "'''")
+                .split('\n').slice(-100).join('\n').slice(-12000);
+              sections.push('Failure log tail (diagnostic, not a built backend):\n```text\n' + tail + '\n```');
+            }
+            const artifacts = (await github.rest.actions.listWorkflowRunArtifacts({...context.repo, run_id, per_page: 20})).data.artifacts;
+            for (const a of artifacts) sections.push(`${a.name}: artifact ${a.id} in run ${run_id}`);
+            sections.push('A source-build success is not evidence of GPU execution or Windows guest 3D. Production remains disabled.');
+            core.info(sections.join('\n\n'));
+            const prs = (await github.rest.pulls.list({...context.repo, head: `${context.repo.owner}:graphics/ios-neptune-renderer`, state: 'open', per_page: 5})).data;
+            const pr = prs.find(p => p.head.sha === context.sha || p.head.ref === 'graphics/ios-neptune-renderer');
+            if (pr) await github.rest.issues.createComment({...context.repo, issue_number: pr.number, body: sections.join('\n\n')});
