@@ -72,10 +72,13 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
+          # A successful PowerShell script need not assign LASTEXITCODE.
+          $global:LASTEXITCODE = 0
           & ./_deps/build-viogpu3d/build.ps1 -Target all -Arch arm64 -Os Win11 -Sign test `
             -KmdSource (Join-Path $PWD '_deps/viogpu-wddm') `
             -UmdSource (Join-Path $PWD '_deps/mesa')
-          if ($LASTEXITCODE -ne 0) { throw "Driver build failed: $LASTEXITCODE" }
+          $ok = $?
+          if (-not $ok -or $global:LASTEXITCODE -ne 0) { throw "Driver build failed: $global:LASTEXITCODE" }
       - name: Validate actual package and record provenance
         shell: powershell
         run: |
@@ -122,3 +125,37 @@ jobs:
             _deps/build-viogpu3d/build/umd/arm64/meson-logs
           if-no-files-found: ignore
           retention-days: 7
+  build-receipt:
+    needs: native-arm64-package
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      # Isolated receipt: no checkout/execution of build source with a write token.
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const run_id = context.runId;
+            const jobs = (await github.rest.actions.listJobsForWorkflowRun({...context.repo, run_id, per_page: 20})).data.jobs;
+            const build = jobs.find(j => j.name === 'native-arm64-package');
+            if (!build) throw new Error('Missing package build');
+            const parts = ['### Windows ARM64 driver build receipt',
+              `Run: ${build.html_url}`, `Source: ${context.sha}`,
+              `Package job: ${build.conclusion || build.status}`,
+              ...(build.steps || []).map(s => `${s.number}. ${s.name}: ${s.conclusion || s.status}`)];
+            if (build.conclusion === 'failure') {
+              const response = await github.rest.actions.downloadJobLogsForWorkflowRun({...context.repo, job_id: build.id});
+              const raw = typeof response.data === 'string' ? response.data : Buffer.from(response.data).toString('utf8');
+              const tail = raw.replace(/\x1b\[[0-9;]*m/g, '').replace(/```/g, '[backticks]')
+                .split('\n').slice(-160).join('\n').slice(-16000);
+              parts.push('```text\n' + tail + '\n```');
+            }
+            const artifacts = (await github.rest.actions.listWorkflowRunArtifacts({...context.repo, run_id, per_page: 20})).data.artifacts;
+            for (const a of artifacts) parts.push(`Artifact available in this run: ${a.name}`);
+            parts.push('A successful package build is not proof of hardware execution or working Lintel guest3D. Development test certificate only.');
+            const prs = (await github.rest.pulls.list({...context.repo,
+              head: `${context.repo.owner}:graphics/windows-arm64-driver-build`, state: 'open', per_page: 5})).data;
+            if (prs.length) await github.rest.issues.createComment({...context.repo, issue_number: prs[0].number, body: parts.join('\n\n')});

@@ -64,7 +64,7 @@ foreach ($name in @('viogpu3d.sys','neptune_umd.dll')) {
 $icd = Get-Content -LiteralPath (Join-Path $Package 'virtio_icd.json') -Raw | ConvertFrom-Json
 if ($icd.ICD.library_path -ne '.\vulkan_virtio.dll') { throw 'Unexpected Vulkan ICD path' }
 
-$cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2($Certificate)
+$cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($Certificate)
 foreach ($name in @('viogpu3d.sys','viogpu3d.cat')) {
     $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $Package $name)
     # The public development CA is deliberately NOT installed into this
