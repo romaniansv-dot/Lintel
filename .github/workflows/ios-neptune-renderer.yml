@@ -41,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m venv build-tools
-          build-tools/bin/pip install meson==1.10.0 ninja==1.13.0
+          build-tools/bin/pip install meson==1.10.0 ninja==1.13.0 PyYAML==6.0.3
           echo "$PWD/build-tools/bin" >> "$GITHUB_PATH"
           command -v pkg-config || brew install pkgconf
           mkdir -p build/ios-neptune/logs
