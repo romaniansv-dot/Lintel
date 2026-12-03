@@ -34,6 +34,8 @@ HvFbDisplay *hv_fb_display_create(HvMachine *m, HvFwCfg *fw_cfg);
 int hv_fb_display_get_frame(HvFbDisplay *fb, const uint8_t **pixels, uint32_t *w, uint32_t *h, uint32_t *stride);
 
 /* Metal layer presentation & PNG screenshot helpers (implemented in devices/fb_metal.m) */
+/* Temporarily favor responsive scanout after guest input, from any thread. */
+void hv_fb_metal_input_activity(void);
 void hv_fb_metal_set_layer(HvFbDisplay *fb, void *ca_metal_layer);
 uint64_t hv_fb_metal_frames(HvFbDisplay *fb);
 int hv_fb_save_png(HvFbDisplay *fb, const char *path);

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Compile the real C transport and test it without Apple SDKs or guest images."""
 import os
+import errno
+import sys
 from pathlib import Path
 import shutil
 import struct
@@ -55,6 +57,81 @@ class SparseTests(unittest.TestCase):
         self.run_tool('unpack', packed, dst)
         self.assertEqual(dst.read_bytes(), bytes(1024*1024))
         self.assertEqual(packed.stat().st_size, 32)
+    def test_converter_file_unpacks_with_real_native_unpacker(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('packer', ROOT/'scripts/pack_windows_disk.py')
+        packer = importlib.util.module_from_spec(spec); spec.loader.exec_module(packer)
+        src, packed, dst = [self.root/n for n in ('gpt.img', 'win.hvsparse', 'unpacked.img')]
+        with src.open('wb') as f:
+            f.truncate(64*1024*1024)
+            f.seek(510); f.write(b'\x55\xaaEFI PART')
+            f.seek(31*1024*1024); f.write(b'Windows ARM64')
+        packer.pack(src, packed, 64*1024*1024)
+        self.run_tool('unpack', packed, dst)
+        with src.open('rb') as a, dst.open('rb') as b:
+            while True:
+                x, y = a.read(1024*1024), b.read(1024*1024)
+                self.assertEqual(x, y)
+                if not x: break
+    def test_unpack_reports_format_and_destination_failures(self):
+        a, b = self.root/'src', self.root/'dst'
+        a.write_bytes(self.header()+self.record(2,b'abc')) # no terminator
+        p = subprocess.run([str(self.exe), 'unpack', str(a), str(b)], capture_output=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn(b'kind=2 errno=0', p.stderr)
+        self.assertFalse(b.exists())
+        a.write_bytes(self.header()+bytes(16)); b.write_bytes(b'keep')
+        p = subprocess.run([str(self.exe), 'unpack', str(a), str(b)], capture_output=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn(b'kind=4', p.stderr)
+        self.assertEqual(b.read_bytes(), b'keep')
+    def test_missing_source_reports_source_open(self):
+        p = subprocess.run([str(self.exe), 'unpack', str(self.root/'missing'), str(self.root/'raw')], capture_output=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn(b'kind=1', p.stderr)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'GNU linker fault injection')
+    def test_unpack_reports_out_of_space_and_removes_partial_output(self):
+        source = self.root/'packed'; source.write_bytes(self.header()+self.record(0,b'x')+bytes(16))
+        for call, expected_kind in [('ftruncate', 5), ('pwrite', 6)]:
+            wrapper = self.root/(call+'.c'); exe = self.root/(call+'-test'); dst = self.root/(call+'-out')
+            if call == 'ftruncate':
+                body = 'int __wrap_ftruncate(int fd, off_t n) { (void)fd; (void)n; errno=ENOSPC; return -1; }'
+            else:
+                body = 'ssize_t __wrap_pwrite(int fd, const void *b, size_t n, off_t o) { (void)fd; (void)b; (void)n; (void)o; errno=ENOSPC; return -1; }'
+            wrapper.write_text('#include <errno.h>\n#include <unistd.h>\n#include <sys/types.h>\n'+body+'\n')
+            compiler = os.environ.get('CC', shutil.which('cc') or 'gcc')
+            subprocess.run([compiler, '-D_GNU_SOURCE', '-std=c11', '-I'+str(ROOT/'host'),
+                            str(ROOT/'host/hvsparse.c'), str(ROOT/'tools/hvsparse_main.c'), str(wrapper),
+                            '-Wl,--wrap='+call, '-o', str(exe)], check=True)
+            result = subprocess.run([str(exe), 'unpack', str(source), str(dst)], capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(('kind=%d errno=%d' % (expected_kind, errno.ENOSPC)).encode(), result.stderr)
+            self.assertFalse(dst.exists())
+            self.assertTrue(source.exists())
+
+    def test_sparse_unpack_skips_zero_blocks_and_handles_large_offsets(self):
+        # The physical disk can be far smaller than its 64 GiB logical size.
+        logical = 64 * 1024**3
+        offset = logical - 3 * 1024 * 1024 + 17
+        data = bytearray(1024 * 1024)
+        data[0:3] = b'abc'; data[700000:700003] = b'xyz'
+        source, dst = self.root/'packed-large', self.root/'large.img'
+        source.write_bytes(self.header(logical)+self.record(offset, data)+bytes(16))
+        self.run_tool('unpack', source, dst)
+        self.assertEqual(dst.stat().st_size, logical)
+        with dst.open('rb') as f:
+            f.seek(offset - 1); self.assertEqual(f.read(len(data)+2), bytes(1)+data+bytes(1))
+            f.seek(1024); self.assertEqual(f.read(4096), bytes(4096))
+        # Linux CI uses sparse files; do not assume storage accounting on every OS.
+        if sys.platform.startswith('linux'):
+            self.assertLess(dst.stat().st_blocks * 512, len(data) // 4)
+    def test_adjacent_unaligned_records_preserve_bytes(self):
+        raw = self.unpack_data(self.header(16384) + self.record(1, b'A'+bytes(5000)) +
+                               self.record(5002, b'B'+bytes(3000)) + bytes(16), True)
+        expected = bytearray(16384); expected[1] = ord('A'); expected[5002] = ord('B')
+        self.assertEqual(raw.read_bytes(), expected)
+
     def test_legacy_little_endian_record(self):
         raw = self.unpack_data(self.header(64)+self.record(8,b'abc')+bytes(16), True)
         self.assertEqual(raw.read_bytes(), bytes(8)+b'abc'+bytes(53))

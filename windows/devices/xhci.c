@@ -716,6 +716,10 @@ static void port_write(HvXhci *x, int p, uint32_t v) {
 }
 
 static void reset(HvXhci *x) {
+    pthread_mutex_lock(&x->mu);
+    x->rhead = x->rtail = x->thead = x->ttail = 0;
+    memset(x->state, 0, sizeof x->state);
+    memset(x->tab_state, 0, sizeof x->tab_state);
     x->usbcmd = 0;
     x->usbsts = 1; /* HCHalted */
     x->dnctrl = x->config = 0;
@@ -729,6 +733,11 @@ static void reset(HvXhci *x) {
     x->tab_slot = 0;
     ports_connect_init(x);
     update_irq(x);
+    pthread_mutex_unlock(&x->mu);
+}
+
+void hv_xhci_system_reset(HvXhci *x) {
+    if (x) reset(x);
 }
 
 static uint32_t current_mfindex(const HvXhci *x) {
@@ -912,8 +921,10 @@ void hv_xhci_key(HvXhci *x, uint8_t usage, int down) {
             s[7] = 0;
         }
     }
-    if (x->rtail - x->rhead < HV_XHCI_REPORTS)
-        memcpy(x->reports[x->rtail++ % HV_XHCI_REPORTS], s, 8);
+    /* On overflow, discard stale transitions and send the current state.
+       In particular, a dropped release must not leave a key held forever. */
+    if (x->rtail - x->rhead >= HV_XHCI_REPORTS) x->rhead = x->rtail;
+    memcpy(x->reports[x->rtail++ % HV_XHCI_REPORTS], s, 8);
     pthread_mutex_unlock(&x->mu);
     hv_machine_wake(x->m);
 }
@@ -975,8 +986,7 @@ void hv_xhci_key_linux(HvXhci *x, uint16_t code, int down) {
 }
 
 void hv_xhci_poll(HvXhci *x) {
-    if (!x || (x->rhead == x->rtail && x->thead == x->ttail)) return;
-    run_ep_in(x);
+    if (x) run_ep_in(x);
 }
 
 HvXhci *hv_xhci_create(HvMachine *m, HvPcie *bus) {

@@ -1,0 +1,63 @@
+name: Prepare Lintel network driver disk
+on:
+  push:
+    branches: ['fix-hvsparse-start-errors']
+    paths: ['windows/scripts/build_network_driver_disk.py', '.github/workflows/network-driver.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  driver-disk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install disk image tools
+        run: sudo apt-get update -qq && sudo apt-get install -y p7zip-full mtools
+      - name: Fetch official stable VirtIO ISO
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, pathlib, urllib.request
+          url = 'https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso'
+          with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'Lintel-driver-builder/1.0'}), timeout=120) as response:
+              path = pathlib.Path('virtio-win.iso')
+              with path.open('wb') as out:
+                  while True:
+                      data = response.read(1024 * 1024)
+                      if not data: break
+                      out.write(data)
+          if path.stat().st_size < 20_000_000: raise SystemExit('Upstream did not return a full driver ISO')
+          h = hashlib.sha256()
+          with path.open('rb') as f:
+              for chunk in iter(lambda: f.read(1024*1024), b''): h.update(chunk)
+          pathlib.Path('SOURCE.txt').write_text('Official stable VirtIO ISO: ' + url + '\nISO SHA-256: ' + h.hexdigest() + '\nThe stable URL can change; this hash identifies the downloaded source, not an independent verification.\n')
+          PY
+      - name: Extract ARM64 network driver and make image
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p extracted
+          7z x -y -oextracted virtio-win.iso 'NetKVM/*' > /dev/null
+          python3 windows/scripts/build_network_driver_disk.py extracted network-drivers.img
+          sha256sum network-drivers.img > SHA256SUMS
+          cat > README.txt <<'EOF'
+          Experimental Lintel ARM64 network driver disk.
+          1. Extract this ZIP in Files; keep network-drivers.img named as-is.
+          2. Gracefully shut down Windows and back up windows11.img and vars.fd.
+          3. In the new Lintel build, open Settings and import network-drivers.img.
+          4. Re-enable JIT and start Windows. It should see a separate LINTELNET disk.
+          5. Install netkvm.inf from that disk using Device Manager, or an administrator
+             Command Prompt: pnputil /add-driver D:\netkvm.inf /install
+             Replace D: with the actual LINTELNET drive letter.
+          Enable networking in Lintel. Windows sees Ethernet, not your Wi-Fi SSID.
+          Windows driver loading and Lintel networking have not been verified on device.
+          See SOURCE.txt for upstream source; driver signatures are checked by Windows.
+          EOF
+          zip -q -9 Lintel-network-drivers.zip network-drivers.img SHA256SUMS SOURCE.txt README.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lintel-network-drivers-${{ github.run_number }}
+          path: Lintel-network-drivers.zip
+          if-no-files-found: error

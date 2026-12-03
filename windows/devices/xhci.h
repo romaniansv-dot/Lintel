@@ -66,6 +66,8 @@ typedef struct HvXhci {
 } HvXhci;
 
 HvXhci *hv_xhci_create(HvMachine *m, HvPcie *bus);
+/* Reset controller and pending input on guest warm restart. */
+void hv_xhci_system_reset(HvXhci *x);
 /* Any thread: HID usage page 7 key down/up (e.g. 4 = A; 0xe0-0xe7 modifiers). */
 void hv_xhci_key(HvXhci *x, uint8_t usage, int down);
 /* Any thread: Linux input key code down/up. */

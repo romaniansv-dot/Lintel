@@ -60,6 +60,7 @@ typedef struct HvNvme {
     uint64_t rd_bytes, wr_bytes;
 } HvNvme;
 
+void hv_nvme_system_reset(HvNvme *nv);
 HvNvme *hv_nvme_create(HvMachine *m, HvPcie *bus, HvDisk *disk, const char *serial);
 
 #endif

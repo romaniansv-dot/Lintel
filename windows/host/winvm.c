@@ -16,7 +16,9 @@
 #include <unistd.h>
 
 #include "audio_mac.h"
+#include "cpu_altstack.h"
 #include "dispatch.h"
+#include "fb_display.h"
 #include "net_slirp.h"
 #include "share.h"
 
@@ -81,12 +83,9 @@ static void on_ill(int sig, siginfo_t *info, void *ctx) {
     sigaction(sig, prior, NULL);
 }
 
-static void prepare_cpu_thread(void) {
-    static __thread int done;
-    if (done) return;
-    done = 1;
-    stack_t ss = {.ss_sp = malloc(1u << 16), .ss_size = 1u << 16, .ss_flags = 0};
-    if (ss.ss_sp) sigaltstack(&ss, NULL);
+static void prepare_cpu_thread(HvCpuAltStack *stack) {
+    if (!hv_cpu_altstack_install(stack, 1u << 16))
+        fprintf(stderr, "winvm: could not install alternate signal stack\n");
     sigset_t set;
     sigfillset(&set);
     sigdelset(&set, SIGSEGV);
@@ -162,7 +161,7 @@ int hv_winvm_create(const HvWinVmConfig *c, char *err, size_t errlen) {
         d0_ptr = &disk0;
     }
     if (c->disk1 && *c->disk1) {
-        if (hv_disk_open(&disk1, c->disk1, 0, 1) != 0)
+        if (hv_disk_open(&disk1, c->disk1, 0, c->disk1_writable ? 0 : 1) != 0)
             return fail(err, errlen, "Cannot open secondary/installer disk image.");
         d1_ptr = &disk1;
     }
@@ -171,10 +170,8 @@ int hv_winvm_create(const HvWinVmConfig *c, char *err, size_t errlen) {
     int r = c->jit_rx ? hv_machine_init_jit(&m, c->jit_rx, c->jit_rw, jit) : hv_machine_init(&m, jit);
     if (r != 0) return fail(err, errlen, "Cannot initialize ARM64 JIT region (is JIT active?).");
 
-#if TARGET_OS_IPHONE
-    /* Defer synchronous guest NVMe FLUSH fsyncs on iOS APFS NAND; explicit host checkpoints call hv_disk_sync(). */
-    if (!getenv("HV_FLUSH")) hv_knob[HV_K_FLUSH] = 1;
-#endif
+/* Guest FLUSH requests must reach storage by default. HV_FLUSH can still be
+     explicitly configured for controlled experiments. */
 
     m.log = c->log;
     m.stats_interval = c->stats_interval;
@@ -227,12 +224,15 @@ static void *kicker_thread(void *unused) {
 
 static void *secondary_thread(void *arg) {
     HvCpu *c = arg;
-    prepare_cpu_thread();
+    HvCpuAltStack stack;
+    prepare_cpu_thread(&stack);
     int r = hv_run(c);
     if (!c->halted) {
         fprintf(stderr, "winvm: cpu %u stopped (%s) at pc=%llx el=%u\n",
                 c->index, hv_winvm_reason_name(r), (unsigned long long)c->pc, c->el);
     }
+    if (!hv_cpu_altstack_restore(&stack))
+        fprintf(stderr, "winvm: could not restore alternate signal stack\n");
     return NULL;
 }
 
@@ -265,7 +265,8 @@ void hv_winvm_flush_disks(void) {
 }
 
 int hv_winvm_run_cpu0(void) {
-    prepare_cpu_thread();
+    HvCpuAltStack stack;
+    prepare_cpu_thread(&stack);
     for (;;) {
         int r = hv_run(&cpus[0]);
         hv_winvm_flush_disks();
@@ -273,6 +274,12 @@ int hv_winvm_run_cpu0(void) {
         if (cpus[0].halted == 2 && !atomic_load(&stop_requested)) {
             fprintf(stderr, "winvm: guest requested PSCI SYSTEM_RESET — rebooting...\n");
             join_secondaries();
+            /* Include writes a secondary CPU may have completed after the first flush. */
+            hv_winvm_flush_disks();
+            /* Reset the NVMe controller state as well as its PCIe transport. */
+            hv_nvme_system_reset(board.nvme0);
+            hv_nvme_system_reset(board.nvme1);
+            hv_xhci_system_reset(board.usb);
             /* Reset GIC, ITS, PCIe, and pflash state for warm reboot */
             if (board.gic) {
                 pthread_mutex_lock(&board.gic->mu);
@@ -304,6 +311,8 @@ int hv_winvm_run_cpu0(void) {
             spawn_secondaries();
             continue;
         }
+        if (!hv_cpu_altstack_restore(&stack))
+            fprintf(stderr, "winvm: could not restore alternate signal stack\n");
         return r;
     }
 }
@@ -313,6 +322,7 @@ static void *cpu0_thread(void *unused) {
     int r = hv_winvm_run_cpu0();
     atomic_store(&stop_requested, 1);
     join_secondaries();
+    hv_winvm_flush_disks();
     if (exit_cb) exit_cb(r);
     return NULL;
 }
@@ -348,11 +358,17 @@ void hv_winvm_power_button(void) {
 }
 
 void hv_winvm_key_hid(uint8_t usage, int down) {
-    if (board.usb) hv_xhci_key(board.usb, usage, down);
+    if (board.usb) {
+        hv_xhci_key(board.usb, usage, down);
+        hv_fb_metal_input_activity();
+    }
 }
 
 void hv_winvm_key_linux(uint16_t code, int down) {
-    if (board.usb) hv_xhci_key_linux(board.usb, code, down);
+    if (board.usb) {
+        hv_xhci_key_linux(board.usb, code, down);
+        hv_fb_metal_input_activity();
+    }
 }
 
 void hv_winvm_tablet(double x_norm, double y_norm, uint8_t buttons, int8_t wheel) {
@@ -364,10 +380,12 @@ void hv_winvm_tablet(double x_norm, double y_norm, uint8_t buttons, int8_t wheel
     int ax = (int)(x_norm * 32767.0 + 0.5);
     int ay = (int)(y_norm * 32767.0 + 0.5);
     hv_xhci_tablet(board.usb, ax, ay, buttons, wheel);
+    hv_fb_metal_input_activity();
 }
 
 void hv_winvm_send_ctrl_alt_del(void) {
     if (!board.usb) return;
+    hv_fb_metal_input_activity();
     /* Left Ctrl (0xe0), Left Alt (0xe2), Delete (0x4c) */
     hv_xhci_key(board.usb, 0xe0, 1);
     hv_xhci_key(board.usb, 0xe2, 1);

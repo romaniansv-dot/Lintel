@@ -183,10 +183,12 @@ static int push(Queue *q, const uint8_t *data, uint32_t len) {
     int ok = q->tail - q->head < QUEUE;
     if (ok) {
         Frame *f = &q->f[q->tail % QUEUE];
-        f->data = malloc(len);
-        memcpy(f->data, data, len);
-        f->len = len;
-        q->tail++;
+        f->data = len ? malloc(len) : NULL;
+        if (f->data) {
+            memcpy(f->data, data, len);
+            f->len = len;
+            q->tail++;
+        } else ok = 0;
     }
     pthread_mutex_unlock(&q->mu);
     return ok;
@@ -437,6 +439,15 @@ int hv_net_attach(HvMachine *m, HvVirtioNet *n) {
     net = n;
     n->transmit = transmit;
     pthread_t t;
-    pthread_create(&t, NULL, net_thread, NULL);
+    if (pthread_create(&t, NULL, net_thread, NULL) != 0) {
+        n->transmit = NULL;
+        net = NULL;
+        slirp_cleanup(slirp);
+        slirp = NULL;
+        close(wake_pipe[0]); close(wake_pipe[1]);
+        wake_pipe[0] = wake_pipe[1] = -1;
+        return -1;
+    }
+    pthread_detach(t);
     return 0;
 }

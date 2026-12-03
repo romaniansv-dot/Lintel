@@ -4,10 +4,12 @@
 #include "hvsparse.h"
 #include "share.h"
 #include "winios_jit.h"
+#include "winios_ram_plan.h"
 #include "winvm.h"
 
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
+#include <errno.h>
 #include <mach/mach_time.h>
 #include <os/lock.h>
 #include <sys/stat.h>
@@ -172,7 +174,12 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
 }
 
 - (BOOL)tryAcquireJIT:(BOOL)detachAfter {
-    BOOL ok = winios_jit_acquire(WINIOS_JIT_DEFAULT_BYTES, detachAfter);
+    NSInteger selected = [[NSUserDefaults standardUserDefaults] integerForKey:@"lintel.ramMB"];
+    if (selected < 2048) selected = 4096;
+    uint64_t physicalMB = [NSProcessInfo processInfo].physicalMemory >> 20;
+    uint64_t maximumMB = (physicalMB / 256) * 256;
+    BOOL tryMaximum = maximumMB >= 2048 && (uint64_t)selected == maximumMB;
+    BOOL ok = winios_jit_acquire(WINIOS_JIT_DEFAULT_BYTES, detachAfter, (uint64_t)selected, tryMaximum);
     dispatch_async(_diagQueue, ^{
         [self writeDiagnosticsSnapshot];
     });
@@ -267,8 +274,10 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
 
 - (BOOL)configureCPUCount:(int)count memoryMB:(uint64_t)memoryMB {
     if (_vmRunning || _unpacking || _creating || _hasStarted) return NO;
-    int maxCPUs = (int)MIN(4, [NSProcessInfo processInfo].activeProcessorCount);
-    if (count < 1 || count > maxCPUs || memoryMB < 2048 || memoryMB > 8192 || memoryMB % 256) return NO;
+    int maxCPUs = HV_MAX_CPUS;
+    uint64_t physicalMB = [NSProcessInfo processInfo].physicalMemory >> 20;
+    if (count < 1 || count > maxCPUs || memoryMB < 2048 ||
+        !physicalMB || memoryMB > physicalMB || memoryMB % 256) return NO;
     _requestedCPUs = count;
     _requestedRamMB = memoryMB;
     return YES;
@@ -346,7 +355,8 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             unlink(tmpDst.fileSystemRepresentation);
             UnpackCtx ctx = {.bridge = self, .lastUpdate = 0};
-            int rc = hv_sparse_unpack(src.fileSystemRepresentation, tmpDst.fileSystemRepresentation, unpack_progress_cb, &ctx);
+            HvSparseError unpackError = {0};
+            int rc = hv_sparse_unpack_ex(src.fileSystemRepresentation, tmpDst.fileSystemRepresentation, unpack_progress_cb, &ctx, &unpackError);
             dispatch_async(dispatch_get_main_queue(), ^{
                 self->_unpacking = NO;
                 if (rc == 0) {
@@ -363,7 +373,21 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
                     // Keep the packed source; the user can remove it in Files after verification.
                 } else {
                     unlink(tmpDst.fileSystemRepresentation);
-                    self->_vmStatus = @"Error: failed to unpack windows11.hvsparse";
+                    NSString *detail;
+                    if (unpackError.system_errno == ENOSPC || unpackError.system_errno == EDQUOT) {
+                        detail = @"Not enough free storage to unpack Windows. Free space and try again; keep the original file.";
+                    } else if (unpackError.kind == HV_SPARSE_BAD_FORMAT) {
+                        detail = @"The Windows disk file is incomplete or invalid. Verify its SHA-256 against the converter's SHA256SUMS and copy it again if needed.";
+                    } else if (unpackError.kind == HV_SPARSE_MEMORY) {
+                        detail = @"Not enough memory to unpack Windows. Close other apps and try again.";
+                    } else {
+                        NSString *stage = @"unpacking";
+                        if (unpackError.kind == HV_SPARSE_SOURCE_OPEN || unpackError.kind == HV_SPARSE_SOURCE_READ) stage = @"reading the packed disk";
+                        else if (unpackError.kind == HV_SPARSE_DEST_CREATE || unpackError.kind == HV_SPARSE_DEST_SIZE || unpackError.kind == HV_SPARSE_DEST_WRITE || unpackError.kind == HV_SPARSE_DEST_SYNC) stage = @"creating the Windows disk";
+                        NSString *reason = unpackError.system_errno ? [NSError errorWithDomain:NSPOSIXErrorDomain code:unpackError.system_errno userInfo:nil].localizedDescription : @"unknown error";
+                        detail = [NSString stringWithFormat:@"Error %@: %@ (code %d). The original disk is preserved.", stage, reason, unpackError.system_errno];
+                    }
+                    self->_vmStatus = detail;
                     dispatch_async(self->_diagQueue, ^{ [self writeDiagnosticsSnapshot]; });
                     [self notifyChanged];
                 }
@@ -397,8 +421,9 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     uint64_t ramMB = _requestedRamMB;
     uint64_t budgetMB = preallocRam ? (preallocBytes >> 20) : [self availableMemoryMB];
     if (!preallocRam) budgetMB = budgetMB > 768 ? budgetMB - 768 : 0;
-    if (ramMB > budgetMB) {
-        _vmStatus = [NSString stringWithFormat:@"Not enough available memory for %llu MB. Lower memory in Settings or close other apps.", ramMB];
+    ramMB = winios_ram_for_start(ramMB, budgetMB);
+    if (ramMB == 0) {
+        _vmStatus = @"Not enough memory to start Windows. Close other apps and reopen Lintel.";
         [self notifyChanged];
         return;
     }
@@ -413,6 +438,22 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     NSString *codePath = [dir stringByAppendingPathComponent:@"code.fd"];
     NSString *varsPath = [dir stringByAppendingPathComponent:@"vars.fd"];
     NSString *diskPath = [dir stringByAppendingPathComponent:@"windows11.img"];
+    NSString *driverPath = [dir stringByAppendingPathComponent:@"network-drivers.img"];
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    BOOL hasDriverDisk = [fileManager fileExistsAtPath:driverPath];
+    /* Never let Windows write to the imported image. Give it a fresh, writable
+       temporary copy so it can mount FAT media and update volume metadata. */
+    NSString *driverWorkPath = nil;
+    if (hasDriverDisk) {
+        NSString *name = [NSString stringWithFormat:@"lintel-net-%@.img", NSUUID.UUID.UUIDString];
+        driverWorkPath = [NSTemporaryDirectory() stringByAppendingPathComponent:name];
+        NSError *copyError = nil;
+        if (![fileManager copyItemAtPath:driverPath toPath:driverWorkPath error:&copyError]) {
+            _vmStatus = [NSString stringWithFormat:@"Could not prepare the network driver disk: %@", copyError.localizedDescription];
+            [self notifyChanged];
+            return;
+        }
+    }
 
     _configuredRamMB = ramMB;
     _configuredCPUs = _requestedCPUs;
@@ -421,7 +462,7 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         .code_fd = codePath.fileSystemRepresentation,
         .vars_fd = varsPath.fileSystemRepresentation,
         .disk0 = diskPath.fileSystemRepresentation,
-        .disk1 = NULL,
+        .disk1 = driverWorkPath ? driverWorkPath.fileSystemRepresentation : NULL,
         .share_dir = sharedDir.fileSystemRepresentation,
         .share_sock = shareSock.fileSystemRepresentation,
         .ncpus = _configuredCPUs,
@@ -434,12 +475,16 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         .enable_sound = 1,
         .log = 0,
         .stats_interval = 0,
+        .disk1_writable = driverWorkPath ? 1 : 0,
     };
 
     _creating = YES;
     _hasStarted = YES; // The upstream engine does not yet support safe reinitialization.
     char err[256] = {0};
-    if (hv_winvm_create(&cfg, err, sizeof err) != 0) {
+    int createResult = hv_winvm_create(&cfg, err, sizeof err);
+    /* The engine has opened the file; unlinking leaves its open fd usable. */
+    if (driverWorkPath) [fileManager removeItemAtPath:driverWorkPath error:nil];
+    if (createResult != 0) {
         _creating = NO;
         _vmStatus = [NSString stringWithFormat:@"VM create failed: %s. Reopen Lintel before retrying.", err];
         dispatch_async(_diagQueue, ^{ [self writeDiagnosticsSnapshot]; });
@@ -459,7 +504,9 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     _lastMachTicks = mach_absolute_time();
     _lastWfiTicks = 0;
     _lastWfiIdlePct = 0.0;
-    _vmStatus = [NSString stringWithFormat:@"Running Windows 11 ARM64 (%d vCPUs, %llu MB RAM)", _configuredCPUs, _configuredRamMB];
+    _vmStatus = _configuredRamMB < _requestedRamMB
+        ? [NSString stringWithFormat:@"Running with %llu MB RAM (requested %llu MB). iOS memory is limited; reopen Lintel after changing memory.", _configuredRamMB, _requestedRamMB]
+        : [NSString stringWithFormat:@"Running Windows 11 ARM64 (%d vCPUs, %llu MB RAM)", _configuredCPUs, _configuredRamMB];
     [[UIApplication sharedApplication] setIdleTimerDisabled:YES];
 
     hv_winvm_start(1, vm_exit_trampoline);

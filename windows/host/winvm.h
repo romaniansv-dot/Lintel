@@ -24,6 +24,7 @@ typedef struct HvWinVmConfig {
     int enable_sound;
     int log;
     int stats_interval;
+    int disk1_writable;       /* Only for a disposable app-owned copy; default read-only. */
 } HvWinVmConfig;
 
 int hv_winvm_create(const HvWinVmConfig *cfg, char *err, size_t errlen);

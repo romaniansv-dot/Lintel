@@ -8,10 +8,14 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
     override class var layerClass: AnyClass { CAMetalLayer.self }
 
     var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+    var fillScreen: Bool = false
     var trackpadMode: Bool = false
     var rightClickArmed: Bool = false
     var onRightClickConsumed: (() -> Void)?
     var onThreeFingerTap: (() -> Void)?
+    var onTextInput: ((String) -> Void)?
+    var onDeleteInput: (() -> Void)?
+    private var heldHardwareKeys: Set<UInt8> = []
 
     private var activeDragButtons: UInt8 = 0
     private var panLastPoint: CGPoint = .zero
@@ -50,10 +54,15 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
         let threeFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleThreeFingerTap(_:)))
         threeFingerTap.numberOfTouchesRequired = 3
         addGestureRecognizer(threeFingerTap)
+        // A three-finger controls gesture must never also click inside Windows.
+        singleTap.require(toFail: twoFingerTap)
+        singleTap.require(toFail: threeFingerTap)
+        twoFingerTap.require(toFail: threeFingerTap)
 
         let dragPan = UIPanGestureRecognizer(target: self, action: #selector(handleOneFingerPan(_:)))
         dragPan.minimumNumberOfTouches = 1
         dragPan.maximumNumberOfTouches = 1
+        // Movement should not wait for the three-finger tap timeout.
         addGestureRecognizer(dragPan)
 
         let scrollPan = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerScroll(_:)))
@@ -67,6 +76,7 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
         longPress.minimumPressDuration = 0.45
         longPress.allowableMovement = 12
+        longPress.require(toFail: threeFingerTap)
         addGestureRecognizer(longPress)
 
         if #available(iOS 13.4, *) {
@@ -80,6 +90,8 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
         updateDrawableScale()
         if window != nil {
             WinIOSBridge.shared.bindMetalLayer(metalLayer)
+        } else {
+            releaseHardwareKeys()
         }
     }
 
@@ -101,26 +113,11 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
     }
 
     private func normalizedPoint(for pt: CGPoint) -> (Double, Double) {
-        let bw = max(1.0, bounds.width)
-        let bh = max(1.0, bounds.height)
-        let fbW = Double(WinIOSBridge.shared.framebufferWidth)
-        let fbH = Double(WinIOSBridge.shared.framebufferHeight)
-
-        var rect = bounds
-        if fbW > 0 && fbH > 0 {
-            let viewAspect = Double(bw / bh)
-            let fbAspect = fbW / fbH
-            if viewAspect > fbAspect {
-                let fittedW = CGFloat(Double(bh) * fbAspect)
-                rect = CGRect(x: (bw - fittedW) * 0.5, y: 0, width: fittedW, height: bh)
-            } else {
-                let fittedH = CGFloat(Double(bw) / fbAspect)
-                rect = CGRect(x: 0, y: (bh - fittedH) * 0.5, width: bw, height: fittedH)
-            }
-        }
-        let nx = min(1.0, max(0.0, Double((pt.x - rect.minX) / max(1.0, rect.width))))
-        let ny = min(1.0, max(0.0, Double((pt.y - rect.minY) / max(1.0, rect.height))))
-        return (nx, ny)
+        let image = CGSize(width: CGFloat(WinIOSBridge.shared.framebufferWidth),
+                           height: CGFloat(WinIOSBridge.shared.framebufferHeight))
+        let rect = DisplayGeometry.imageRect(in: bounds, image: image, fill: fillScreen)
+        let point = DisplayGeometry.normalizedPoint(pt, in: rect)
+        return (Double(point.x), Double(point.y))
     }
 
     @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {
@@ -169,8 +166,12 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
         let loc = gr.location(in: self)
         switch gr.state {
         case .began:
-            panLastPoint = loc
-            if !trackpadMode {
+            panLastPoint = .zero
+            if trackpadMode {
+                let trans = gr.translation(in: self)
+                PointerController.shared.moveRelative(dxPoints: trans.x, dyPoints: trans.y, padWidth: bounds.width, padHeight: bounds.height)
+                panLastPoint = trans
+            } else {
                 let (nx, ny) = normalizedPoint(for: loc)
                 activeDragButtons = rightClickArmed ? 2 : 1
                 if rightClickArmed {
@@ -181,9 +182,10 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
             }
         case .changed:
             if trackpadMode {
-                let dx = loc.x - panLastPoint.x
-                let dy = loc.y - panLastPoint.y
-                panLastPoint = loc
+                let trans = gr.translation(in: self)
+                let dx = trans.x - panLastPoint.x
+                let dy = trans.y - panLastPoint.y
+                panLastPoint = trans
                 PointerController.shared.moveRelative(
                     dxPoints: dx,
                     dyPoints: dy,
@@ -230,18 +232,24 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
     }
 
     // MARK: - Software & Hardware Keyboard (USB HID Page 0x07)
-
     override var canBecomeFirstResponder: Bool { true }
     var hasText: Bool { true }
+    var autocapitalizationType: UITextAutocapitalizationType = .none
+    var autocorrectionType: UITextAutocorrectionType = .no
+    var smartQuotesType: UITextSmartQuotesType = .no
+    var smartDashesType: UITextSmartDashesType = .no
 
-    func insertText(_ text: String) {
-        for ch in text {
-            sendCharacterAsHID(ch)
-        }
+    func insertText(_ text: String) { onTextInput?(text) }
+    func deleteBackward() { onDeleteInput?() }
+
+    private func releaseHardwareKeys() {
+        for code in heldHardwareKeys { WinIOSBridge.shared.sendKeyHid(code, down: false) }
+        heldHardwareKeys.removeAll()
     }
 
-    func deleteBackward() {
-        WinIOSBridge.shared.tapKeyHid(0x2a) // Backspace
+    override func resignFirstResponder() -> Bool {
+        releaseHardwareKeys()
+        return super.resignFirstResponder()
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
@@ -250,7 +258,8 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
             if let key = press.key {
                 let code = key.keyCode.rawValue
                 if code >= 0x04 && code <= 0xe7 {
-                    WinIOSBridge.shared.sendKeyHid(UInt8(code), down: true)
+                    let hid = UInt8(code)
+                    if heldHardwareKeys.insert(hid).inserted { WinIOSBridge.shared.sendKeyHid(hid, down: true) }
                     handled = true
                 }
             }
@@ -264,7 +273,8 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
             if let key = press.key {
                 let code = key.keyCode.rawValue
                 if code >= 0x04 && code <= 0xe7 {
-                    WinIOSBridge.shared.sendKeyHid(UInt8(code), down: false)
+                    let hid = UInt8(code)
+                    if heldHardwareKeys.remove(hid) != nil { WinIOSBridge.shared.sendKeyHid(hid, down: false) }
                     handled = true
                 }
             }
@@ -276,52 +286,23 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
         pressesEnded(presses, with: event)
     }
 
-    private func sendCharacterAsHID(_ ch: Character) {
-        guard let (usage, shift) = Self.asciiToHID(ch) else { return }
-        if shift { WinIOSBridge.shared.sendKeyHid(0xe1, down: true) }
-        WinIOSBridge.shared.sendKeyHid(usage, down: true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
-            WinIOSBridge.shared.sendKeyHid(usage, down: false)
-            if shift { WinIOSBridge.shared.sendKeyHid(0xe1, down: false) }
-        }
-    }
-
-    static func asciiToHID(_ ch: Character) -> (UInt8, Bool)? {
-        if let ascii = ch.asciiValue {
-            switch ascii {
-            case 97...122: return (UInt8(0x04 + Int(ascii - 97)), false) // a-z
-            case 65...90:  return (UInt8(0x04 + Int(ascii - 65)), true)  // A-Z
-            case 49...57:  return (UInt8(0x1e + Int(ascii - 49)), false) // 1-9
-            case 48:       return (0x27, false) // 0
-            case 10, 13:   return (0x28, false) // Enter
-            case 9:        return (0x2b, false) // Tab
-            case 32:       return (0x2c, false) // Space
-            default: break
-            }
-        }
-        let symbols: [Character: (UInt8, Bool)] = [
-            "!": (0x1e, true), "@": (0x1f, true), "#": (0x20, true), "$": (0x21, true),
-            "%": (0x22, true), "^": (0x23, true), "&": (0x24, true), "*": (0x25, true),
-            "(": (0x26, true), ")": (0x27, true), "-": (0x2d, false), "_": (0x2d, true),
-            "=": (0x2e, false), "+": (0x2e, true), "[": (0x2f, false), "{": (0x2f, true),
-            "]": (0x30, false), "}": (0x30, true), "\\": (0x31, false), "|": (0x31, true),
-            ";": (0x33, false), ":": (0x33, true), "'": (0x34, false), "\"": (0x34, true),
-            "`": (0x35, false), "~": (0x35, true), ",": (0x36, false), "<": (0x36, true),
-            ".": (0x37, false), ">": (0x37, true), "/": (0x38, false), "?": (0x38, true),
-        ]
-        return symbols[ch]
-    }
 }
 
 struct MetalDisplayView: UIViewRepresentable {
+    @AppStorage("lintel.sharpDisplay") var sharpDisplay = true
+    var fillScreen: Bool
     @Binding var trackpadMode: Bool
     @Binding var rightClickArmed: Bool
     @Binding var keyboardVisible: Bool
     var onThreeFingerTap: () -> Void
+    var onTextInput: (String) -> Void
+    var onDeleteInput: () -> Void
 
     func makeUIView(context: Context) -> MetalCanvasUIView {
         let view = MetalCanvasUIView(frame: .zero)
         view.onThreeFingerTap = onThreeFingerTap
+        view.onTextInput = onTextInput
+        view.onDeleteInput = onDeleteInput
         view.onRightClickConsumed = {
             DispatchQueue.main.async { self.rightClickArmed = false }
         }
@@ -329,9 +310,14 @@ struct MetalDisplayView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: MetalCanvasUIView, context: Context) {
+        uiView.fillScreen = fillScreen
+        lintel_set_display_fill(fillScreen ? 1 : 0)
+        lintel_set_display_sharp(sharpDisplay ? 1 : 0)
         uiView.trackpadMode = trackpadMode
         uiView.rightClickArmed = rightClickArmed
         uiView.onThreeFingerTap = onThreeFingerTap
+        uiView.onTextInput = onTextInput
+        uiView.onDeleteInput = onDeleteInput
         if keyboardVisible && !uiView.isFirstResponder {
             DispatchQueue.main.async { _ = uiView.becomeFirstResponder() }
         } else if !keyboardVisible && uiView.isFirstResponder {

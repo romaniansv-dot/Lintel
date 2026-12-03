@@ -4,6 +4,7 @@
  * Adapted from Henge (Leviidev/Henge, GPL-2.0-or-later).
  */
 #include "winios_jit.h"
+#include "winios_ram_plan.h"
 #include "winvirt.h"
 
 #include <TargetConditionals.h>
@@ -87,27 +88,31 @@ static uint64_t g_guest_ram_bytes;
 static atomic_bool g_jit_live;
 static char g_status[256] = "Not initialized";
 
-static void prealloc_ledger_exempt_ram(void) {
+/* Try the selected size first rather than reserving a fixed 4.5 GiB pool.
+ * Reserve some physical RAM for iOS. A successful virtual mapping is not a
+ * guarantee that the OS will allow the guest to use every page. */
+static void prealloc_ledger_exempt_ram(uint64_t requested_mb, bool try_maximum) {
     if (g_guest_ram) return;
     uint64_t phys_mem = 0;
     size_t len = sizeof phys_mem;
-    sysctlbyname("hw.memsize", &phys_mem, &len, NULL, 0);
-    uint64_t phys_mb = phys_mem >> 20;
-    /* Size Guest RAM to fit comfortably within iOS 36-bit user VA ceiling alongside TXM JIT RX/RW + JIT tables */
-    static const uint64_t candidates_mb[] = {4608, 4096, 3584, 3072, 2560, 2048};
-    for (size_t i = 0; i < sizeof(candidates_mb) / sizeof(candidates_mb[0]); i++) {
-        uint64_t mb = candidates_mb[i];
-        if (phys_mb > 0 && mb + 2560 > phys_mb) continue;
+    if (sysctlbyname("hw.memsize", &phys_mem, &len, NULL, 0) != 0 || !phys_mem) {
+        WINIOS_LOG("physical memory unavailable; skipping guest RAM preallocation");
+        return;
+    }
+    uint64_t mb = try_maximum ? winios_ram_max_first_attempt(requested_mb, phys_mem >> 20)
+                              : winios_ram_first_attempt(requested_mb, phys_mem >> 20);
+    while (mb >= 2048) {
         uint8_t *p = hv_alloc_no_footprint(mb << 20);
         if (p) {
             g_guest_ram = p;
             g_guest_ram_bytes = mb << 20;
-            WINIOS_LOG("pre-allocated %llu MiB ledger-exempt Guest RAM at %p",
-                       (unsigned long long)mb, (void *)p);
+            WINIOS_LOG("pre-allocated %llu MiB Guest RAM (requested %llu MiB)",
+                       (unsigned long long)mb, (unsigned long long)requested_mb);
             return;
         }
+        mb -= 256;
     }
-    WINIOS_LOG("ledger-exempt Guest RAM pre-allocation unavailable; will fall back at VM start");
+    WINIOS_LOG("guest RAM pre-allocation unavailable; will fall back at VM start");
 }
 
 static void set_status(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -198,7 +203,7 @@ static bool jit_selftest(const WinIosDualMapping *m) {
     return true;
 }
 
-bool winios_jit_acquire(size_t bytes, bool detach_after) {
+bool winios_jit_acquire(size_t bytes, bool detach_after, uint64_t requested_ram_mb, bool try_maximum) {
     if (atomic_load(&g_jit_live)) return true;
     if (bytes == 0) bytes = WINIOS_JIT_DEFAULT_BYTES;
     bytes = (bytes + 0x3fffu) & ~(size_t)0x3fffu;
@@ -308,7 +313,7 @@ bool winios_jit_acquire(size_t bytes, bool detach_after) {
     }
 
     g_mapping = m;
-    prealloc_ledger_exempt_ram();
+    prealloc_ledger_exempt_ram(requested_ram_mb, try_maximum);
 
     if (detach_after) {
         WINIOS_LOG("detaching debugger; %zu MiB RX=%p RW=%p, GuestRAM=%llu MiB stays live",
