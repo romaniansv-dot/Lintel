@@ -70,6 +70,9 @@ final class VMViewModel: ObservableObject {
     @Published var fbWidth: UInt32 = 0
     @Published var fbHeight: UInt32 = 0
     @Published var presentedFrames: UInt64 = 0
+    @Published var graphicsDeviceName = "Checking Metal device"
+    @Published var graphicsStatusText = "Waiting for a Windows session"
+    @Published var graphicsDetailText = ""
     @Published var availableMemoryMB: UInt64 = 0
 
     @Published var usbKeyboardReady: Bool = false
@@ -244,6 +247,9 @@ final class VMViewModel: ObservableObject {
         fbWidth = b.framebufferWidth
         fbHeight = b.framebufferHeight
         presentedFrames = b.presentedFrames
+        graphicsDeviceName = b.graphicsDeviceName
+        graphicsStatusText = b.graphicsStatusText
+        graphicsDetailText = b.graphicsDetailText
         availableMemoryMB = b.availableMemoryMB
         usbKeyboardReady = b.usbKeyboardReady
         usbTabletReady = b.usbTabletReady

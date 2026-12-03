@@ -8,6 +8,7 @@
 
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
+#import <Metal/Metal.h>
 #include <mach/mach_time.h>
 #include <os/lock.h>
 #include <sys/stat.h>
@@ -222,6 +223,38 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
 
 - (uint64_t)presentedFrames {
     return _vmRunning ? hv_winvm_display_frames() : 0;
+}
+
+- (NSString *)graphicsDeviceName {
+    static NSString *name;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        id<MTLDevice> gpu = MTLCreateSystemDefaultDevice();
+        name = gpu.name ?: @"No Metal device";
+    });
+    return name;
+}
+
+- (NSString *)graphicsStatusText {
+    if (!_vmRunning) return @"Waiting for a Windows session";
+    HvFbMetalStats stats = {0};
+    hv_winvm_display_stats(&stats);
+    switch (stats.state) {
+        case HV_FB_METAL_READY: return @"Metal ready · waiting for scanout";
+        case HV_FB_METAL_ACTIVE: return @"Metal GPU presentation active";
+        case HV_FB_METAL_RESOURCE_LIMIT: return @"Display resource limit · lower guest resolution";
+        case HV_FB_METAL_COMMAND_ERROR: return @"GPU command failed · retrying scanout";
+        default: return @"Metal presentation unavailable";
+    }
+}
+
+- (NSString *)graphicsDetailText {
+    HvFbMetalStats stats = {0};
+    if (_vmRunning) hv_winvm_display_stats(&stats);
+    return [NSString stringWithFormat:@"%llu GPU-completed frames · %llu submitted · %llu busy polls skipped · %.1f MiB upload submitted · %llu GPU failures",
+            (unsigned long long)stats.completed, (unsigned long long)stats.submitted,
+            (unsigned long long)stats.skipped_busy, (double)stats.uploaded_bytes / (1024.0 * 1024.0),
+            (unsigned long long)stats.command_failures];
 }
 
 - (uint64_t)availableMemoryMB {

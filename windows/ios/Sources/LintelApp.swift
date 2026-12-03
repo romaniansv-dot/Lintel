@@ -41,6 +41,7 @@ struct LintelHome: View {
                     }
                     .padding(.top, 12)
                     machineCard
+                    GraphicsPipelineCard(vm: vm)
                     DeviceHealthCard(vm: vm)
                     Button { downloadCenter = true } label: {
                         Label("Downloads & JIT setup", systemImage: "arrow.down.circle.fill")
@@ -242,6 +243,13 @@ struct LintelSettings: View {
                 Section("Setup & acceleration") {
                     NavigationLink { DownloadsCenter(vm: vm) } label: { Label("Downloads & setup", systemImage: "arrow.down.circle") }
                     NavigationLink { JITSetup(vm: vm) } label: { Label("JIT acceleration", systemImage: "bolt.fill") }
+                }
+                Section("Graphics") {
+                    LabeledContent("Host GPU", value: vm.graphicsDeviceName)
+                    Text(vm.graphicsStatusText).font(.subheadline)
+                    Text(vm.graphicsDetailText).font(.footnote).foregroundStyle(.secondary)
+                    Text("Metal accelerates upload, scaling, and presentation of the Windows framebuffer. Windows Direct3D/OpenGL rendering is not hardware accelerated. No GPU passthrough or accelerated guest driver is installed.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Diagnostics") {
                     Text(vm.jitStatusText).font(.footnote).textSelection(.enabled)
