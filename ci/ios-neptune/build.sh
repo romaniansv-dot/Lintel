@@ -93,7 +93,7 @@ if grep -E ' _(fork|execv|posix_spawn|posix_spawnp)$' "$PKG/provenance/imports.t
  echo 'Unexpected renderer helper-process dependency' >&2; exit 1
 fi
 otool -L "$LIB" | tee "$PKG/provenance/dependencies.txt"
-if grep -E '/(opt/homebrew|usr/local|Users/)' "$PKG/provenance/dependencies.txt"; then exit 1; fi
+if tail -n +2 "$PKG/provenance/dependencies.txt" | grep -E '/(opt/homebrew|usr/local|Users/)'; then exit 1; fi
 cp -R "$PREFIX/include/virgl" "$PKG/include/"
 # Compile the real Lintel resource adapter against INSTALLED renderer headers.
 xcrun --sdk iphoneos clang --target=arm64-apple-ios16.0 -isysroot "$SDK" \
