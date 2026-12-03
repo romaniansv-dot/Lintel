@@ -185,6 +185,17 @@ int hv_winvm_create(const HvWinVmConfig *c, char *err, size_t errlen) {
                           d0_ptr, d1_ptr, mac, c->enable_sound) != 0) {
         return fail(err, errlen, "Cannot create virtual ARM64 Windows board (insufficient RAM or missing firmware).");
     }
+    // A custom, explicitly selected firmware may consume this optional fw_cfg item.
+    // Stock firmware ignores it. Validate before sending it to the guest.
+    if (c->display_width >= 320 && c->display_width <= 4096 &&
+        c->display_height >= 240 && c->display_height <= 2160 &&
+        (uint64_t)c->display_width * c->display_height <= 4194304) {
+        uint32_t w = c->display_width, h = c->display_height;
+        uint8_t size[8] = { (uint8_t)(w >> 24), (uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w,
+                            (uint8_t)(h >> 24), (uint8_t)(h >> 16), (uint8_t)(h >> 8), (uint8_t)h };
+        if (hv_fw_cfg_add_file(board.fw_cfg, "opt/lintel/display", size, sizeof size) < 0)
+            return fail(err, errlen, "Cannot configure the experimental display.");
+    }
     hv_winvirt_reset_cpu(&board);
 
     share_on = 0;

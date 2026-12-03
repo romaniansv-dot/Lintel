@@ -25,6 +25,7 @@ typedef struct HvWinVmConfig {
     int log;
     int stats_interval;
     int disk1_writable;       /* Only for a disposable app-owned copy; default read-only. */
+    uint32_t display_width, display_height; /* Optional experimental GOP request, boot-time only. */
 } HvWinVmConfig;
 
 int hv_winvm_create(const HvWinVmConfig *cfg, char *err, size_t errlen);

@@ -44,9 +44,14 @@ jobs:
           vars="$(find qemu/roms/edk2/Build/ArmVirtQemu-AARCH64 -name QEMU_VARS.fd -print -quit)"
           test -n "$vars"
           python3 windows/tests/test_hd_gop.py "$code" "$(realpath "$vars")"
+      - name: Prepare named firmware and checksum
+        run: |
+          mkdir -p firmware-output
+          cp qemu/pc-bios/edk2-aarch64-code.fd firmware-output/code-display.fd
+          (cd firmware-output && sha256sum code-display.fd > SHA256SUMS)
       - name: Publish experimental firmware only after smoke tests pass
         uses: actions/upload-artifact@v4
         with:
           name: Lintel-experimental-display-aware-firmware
-          path: qemu/pc-bios/edk2-aarch64-code.fd
+          path: firmware-output/
           if-no-files-found: error

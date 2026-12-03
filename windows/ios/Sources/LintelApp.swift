@@ -259,6 +259,10 @@ struct LintelSettings: View {
     @AppStorage("lintel.cpus") private var cpus = min(4, ProcessInfo.processInfo.activeProcessorCount)
     @AppStorage("lintel.ramMB") private var ramMB = 4096
     @AppStorage("lintel.sharpDisplay") private var sharpDisplay = true
+    @AppStorage("lintel.screenAwareDisplay") private var screenAwareDisplay = false
+    @State private var displayFirmwarePicker = false
+    @State private var displayFirmwareMessage: String?
+    @State private var importingDisplayFirmware = false
     @AppStorage("lintel.microphone") private var microphone = false
     @AppStorage("lintel.networkDisabled") private var networkDisabled = false
     @State private var driverPicker = false
@@ -267,6 +271,7 @@ struct LintelSettings: View {
     private let driverImporter = MachineImporter()
     private var maxMemory: Int { max(2048, Int(ProcessInfo.processInfo.physicalMemory >> 20) / 256 * 256) }
     private var driverPresent: Bool { FileManager.default.fileExists(atPath: MachineFiles.directory.appendingPathComponent("network-drivers.img").path) }
+    private var displayFirmwarePresent: Bool { FileManager.default.fileExists(atPath: MachineFiles.directory.appendingPathComponent("code-display.fd").path) }
     private var locked: Bool { vm.isVMRunning || vm.isUnpacking }
     var body: some View {
         NavigationStack {
@@ -280,6 +285,31 @@ struct LintelSettings: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }.disabled(locked)
                 Section("Display") {
+                    Button(displayFirmwarePresent ? "Display firmware imported" : "Import display firmware…") { displayFirmwarePicker = true }
+                        .disabled(locked || importingDisplayFirmware || displayFirmwarePresent)
+            .fileImporter(isPresented: $displayFirmwarePicker, allowedContentTypes: [.data]) { result in
+                switch result {
+                case .failure(let error): displayFirmwareMessage = error.localizedDescription
+                case .success(let url):
+                    guard url.lastPathComponent.lowercased() == "code-display.fd" else {
+                        displayFirmwareMessage = "Choose the experimental file named code-display.fd. Your existing firmware was not changed."
+                        return
+                    }
+                    importingDisplayFirmware = true; vm.isImportingMachine = true
+                    Task {
+                        defer { importingDisplayFirmware = false; vm.isImportingMachine = false }
+                        do {
+                            _ = try await driverImporter.importFiles([url])
+                            displayFirmwareMessage = "Imported. Enable Screen-matched Windows, choose your orientation, then reopen Lintel before starting."
+                        } catch { displayFirmwareMessage = error.localizedDescription }
+                    }
+                }
+            }
+                    Toggle("Screen-matched Windows (experimental)", isOn: $screenAwareDisplay)
+                        .disabled(locked || !displayFirmwarePresent)
+                    Text("Uses separate experimental firmware and a copy of your firmware settings. Set your device orientation before starting Windows. Higher resolution may be slower and Windows compatibility is not yet verified. Turn this off to return to your original firmware; back up your Windows disk first.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if let displayFirmwareMessage { Text(displayFirmwareMessage).font(.footnote).textSelection(.enabled) }
                     Toggle("Sharp display scaling", isOn: $sharpDisplay)
                     Text("Makes enlarged pixels sharper; it does not change Windows resolution. In Windows, check Settings → System → Display for available resolutions.")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -324,8 +354,8 @@ struct LintelSettings: View {
                 }
             }
             .navigationTitle("Settings")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(importingDriver) } }
-            .interactiveDismissDisabled(importingDriver)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.disabled(importingDriver || importingDisplayFirmware) } }
+            .interactiveDismissDisabled(importingDriver || importingDisplayFirmware)
             .fileImporter(isPresented: $driverPicker, allowedContentTypes: [.data]) { result in
                 switch result {
                 case .failure(let error): driverMessage = error.localizedDescription
@@ -356,6 +386,7 @@ struct LintelSession: View {
     @State private var showWindowsKeyboard = false
     @State private var presentation = SessionPresentation()
     @AppStorage("lintel.fillDisplay") private var fillDisplay = true
+    @AppStorage("lintel.screenAwareDisplay") private var screenAwareDisplay = false
     @State private var sharePicker = false
     @State private var shareBusy = false
     @State private var shareMessage = ""
@@ -385,7 +416,7 @@ struct LintelSession: View {
 
                 ZStack {
                     Color.black
-                    MetalDisplayView(fillScreen: presentation.fullscreen && fillDisplay, trackpadMode: $vm.trackpadMode, rightClickArmed: $vm.rightClickArmed,
+                    MetalDisplayView(fillScreen: presentation.fullscreen && fillDisplay && !screenAwareDisplay, trackpadMode: $vm.trackpadMode, rightClickArmed: $vm.rightClickArmed,
                                      keyboardVisible: $vm.systemKeyboardVisible,
                                      onThreeFingerTap: { presentation.toggleControls() },
                                      onTextInput: { keyboard.type($0) },
@@ -473,17 +504,20 @@ struct LintelSession: View {
                 }
             }
             .onAppear {
-                WinIOSBridge.shared.updateScreenSize(geometry.size, scale: UIScreen.main.scale)
+                WinIOSBridge.shared.updateScreenSize(UIScreen.main.bounds.size, scale: UIScreen.main.scale)
                 refreshExternalDisplay()
             }
-            .onChange(of: geometry.size) { _, size in WinIOSBridge.shared.updateScreenSize(size, scale: UIScreen.main.scale) }
+            .onChange(of: geometry.size) { _, _ in WinIOSBridge.shared.updateScreenSize(UIScreen.main.bounds.size, scale: UIScreen.main.scale) }
         }
         .ignoresSafeArea(presentation.fullscreen ? .container : [], edges: .all)
         .statusBarHidden(presentation.fullscreen)
         .preferredColorScheme(.dark)
         .onDisappear { keyboard.reset(); PointerController.shared.reset(); vm.systemKeyboardVisible = false }
         .onChange(of: vm.isVMRunning) { _, running in
-            if running { presentation.sessionStarted() }
+            if running {
+                presentation.sessionStarted()
+                if screenAwareDisplay { presentation.setFullscreen(true) }
+            }
             else { keyboard.reset(); showWindowsKeyboard = false; vm.systemKeyboardVisible = false; presentation.sessionStopped() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIScreen.didConnectNotification)) { _ in refreshExternalDisplay() }
@@ -535,7 +569,7 @@ Menu {
                             presentation.setFullscreen(!presentation.fullscreen)
                         }.disabled(!vm.isVMRunning)
                         if presentation.fullscreen {
-                            Button(fillDisplay ? "Show whole desktop (Fit)" : "Fill screen (crops edges)", systemImage: "aspectratio") { fillDisplay.toggle() }
+                            Button(fillDisplay ? "Show whole desktop (Fit)" : "Fill screen (crops edges)", systemImage: "aspectratio") { fillDisplay.toggle() }.disabled(screenAwareDisplay)
                         }
                         Button("Import files for Windows…", systemImage: "square.and.arrow.down") { sharePicker = true }.disabled(shareBusy)
                         Button("Network driver & settings", systemImage: "gearshape") { showSettings = true }
@@ -563,7 +597,7 @@ Menu {
                 }.accessibilityLabel("Back to library; keep session running")
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Windows 11").font(.headline)
-                    Text(fillDisplay ? "Fill · edges cropped" : "Fit · full desktop")
+                    Text(screenAwareDisplay ? "Screen-matched · full desktop" : (fillDisplay ? "Fill · edges cropped" : "Fit · full desktop"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
@@ -583,6 +617,7 @@ Menu {
                         Button { toggleWindowsKeyboard() } label: { Label("Keys", systemImage: "keyboard") }
                         Button { vm.trackpadMode.toggle() } label: { Label(vm.trackpadMode ? "Trackpad" : "Touch", systemImage: "hand.draw") }
                         Button { fillDisplay.toggle() } label: { Label(fillDisplay ? "Fit" : "Fill", systemImage: "aspectratio") }
+                            .disabled(screenAwareDisplay)
                             .accessibilityHint(fillDisplay ? "Show the entire Windows desktop with borders." : "Fill the screen without stretching; some edges are cropped.")
                         Button { presentation.toggleControls() } label: { Label("Hide", systemImage: "eye.slash") }
                     }.font(.subheadline.weight(.medium))

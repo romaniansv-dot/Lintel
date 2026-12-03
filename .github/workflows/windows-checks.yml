@@ -3,7 +3,7 @@ on:
   pull_request:
     paths: ['windows/**', 'Makefile', '.github/workflows/**']
   push:
-    branches: ['main']
+    branches: ['main', 'experimental/display-aware-firmware']
   workflow_dispatch:
 concurrency:
   group: lintel-checks-${{ github.event.pull_request.number || github.ref }}
@@ -27,6 +27,10 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Iwindows/ios/Sources/Native windows/tests/test_ram_plan.c -o /tmp/test-ram-plan
           /tmp/test-ram-plan
+      - name: Test screen-matched guest resolution
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Iwindows/ios/Sources/Native windows/tests/test_display_request.c -lm -o /tmp/test-display-request
+          /tmp/test-display-request
       - name: Test framebuffer geometry
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Iwindows/devices windows/tests/test_fb_geometry.c -lm -o /tmp/test-fb-geometry

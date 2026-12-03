@@ -68,6 +68,7 @@ actor MachineImporter {
     private var importing = false
     static func destinationName(for source: URL) -> String? {
         let name = source.lastPathComponent.lowercased()
+        if name == "code-display.fd" { return "code-display.fd" }
         if name == "code.fd" || name == "edk2-aarch64-code.fd" { return "code.fd" }
         if name == "vars.fd" || name == "edk2-arm-vars.fd" { return "vars.fd" }
         if name == "network-drivers.img" { return "network-drivers.img" }

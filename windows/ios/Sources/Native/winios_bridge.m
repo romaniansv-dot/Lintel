@@ -5,12 +5,14 @@
 #include "share.h"
 #include "winios_jit.h"
 #include "winios_ram_plan.h"
+#include "lintel_display_request.h"
 #include "winvm.h"
 
 #import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
 #include <errno.h>
 #include <mach/mach_time.h>
+#include <math.h>
 #include <os/lock.h>
 #include <sys/stat.h>
 
@@ -437,6 +439,36 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
 
     NSString *codePath = [dir stringByAppendingPathComponent:@"code.fd"];
     NSString *varsPath = [dir stringByAppendingPathComponent:@"vars.fd"];
+    NSString *hdCode = [dir stringByAppendingPathComponent:@"code-display.fd"];
+    BOOL hdRequested = [[NSUserDefaults standardUserDefaults] boolForKey:@"lintel.screenAwareDisplay"];
+    uint32_t displayWidth = 0, displayHeight = 0;
+    if (hdRequested) {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        if (![fm fileExistsAtPath:hdCode]) {
+            _vmStatus = @"Import the experimental display firmware in Settings, or turn off Screen-matched display.";
+            [self notifyChanged]; return;
+        }
+        // This is intentionally a separate NVRAM file. Never overwrite existing vars.fd.
+        NSString *hdVars = [dir stringByAppendingPathComponent:@"vars-display.fd"];
+        if (![fm fileExistsAtPath:hdVars]) {
+            NSString *stage = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@".vars-display-%@", NSUUID.UUID.UUIDString]];
+            NSError *copyError = nil;
+            if (![fm copyItemAtPath:varsPath toPath:stage error:&copyError] ||
+                ![fm moveItemAtPath:stage toPath:hdVars error:&copyError]) {
+                [fm removeItemAtPath:stage error:nil];
+                _vmStatus = [NSString stringWithFormat:@"Could not prepare separate display firmware settings: %@", copyError.localizedDescription];
+                [self notifyChanged]; return;
+            }
+        }
+        codePath = hdCode; varsPath = hdVars;
+        os_unfair_lock_lock(&_metricsLock);
+        CGSize size = _screenSizePts; CGFloat pixelScale = _screenScale;
+        os_unfair_lock_unlock(&_metricsLock);
+        if (!lintel_display_request(size.width, size.height, pixelScale, &displayWidth, &displayHeight)) {
+            _vmStatus = @"Could not determine the screen size. Reopen Lintel with the screen visible and try again.";
+            [self notifyChanged]; return;
+        }
+    }
     NSString *diskPath = [dir stringByAppendingPathComponent:@"windows11.img"];
     NSString *driverPath = [dir stringByAppendingPathComponent:@"network-drivers.img"];
     NSFileManager *fileManager = [NSFileManager defaultManager];
@@ -476,6 +508,8 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         .log = 0,
         .stats_interval = 0,
         .disk1_writable = driverWorkPath ? 1 : 0,
+        .display_width = displayWidth,
+        .display_height = displayHeight,
     };
 
     _creating = YES;

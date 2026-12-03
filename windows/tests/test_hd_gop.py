@@ -23,7 +23,7 @@ def check(requested, expected):
             with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as sock:
                 sock.settimeout(10);sock.connect(str(sockpath));stream=sock.makefile('rwb',buffering=0)
                 json.loads(stream.readline());stream.write(b'{"execute":"qmp_capabilities"}\n');json.loads(stream.readline())
-                observed=None
+                observed=None; consecutive=0
                 while time.monotonic()<deadline:
                     stream.write(json.dumps({'execute':'screendump','arguments':{'filename':str(screenshot)}}).encode()+b'\n')
                     while True:
@@ -35,7 +35,8 @@ def check(requested, expected):
                         match=re.search(rb'^P6\s+(?:#[^\n]*\n\s*)?(\d+)\s+(\d+)\s+255\s',head)
                         if match:
                             observed=tuple(map(int,match.groups()))
-                            if observed==expected:
+                            consecutive = consecutive + 1 if observed == expected else 0
+                            if consecutive >= 3:
                                 print(f'GOP {requested} -> {observed}: OK',flush=True);return
                     time.sleep(2)
                 raise RuntimeError(f'expected {expected}, last observed {observed}, reply={line}')
