@@ -1,0 +1,18 @@
+name: Experimental GPU 2D resource tests
+on:
+  push:
+    branches: [experimental/virtio-gpu-2d]
+    paths:
+      - 'windows/experimental/gpu2d/**'
+      - '.github/workflows/experimental-gpu2d.yml'
+  workflow_dispatch:
+jobs:
+  gpu2d:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run resource tests
+        working-directory: windows/experimental/gpu2d
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined -g gpu2d.c test_gpu2d.c -o test_gpu2d
+          ./test_gpu2d
