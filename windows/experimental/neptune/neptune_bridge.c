@@ -25,7 +25,7 @@ void lintel_neptune_close(LintelNeptune *n) {
     uint64_t serial=n->next_fence_cookie;
     int was_ready=n->ready; n->ready=0; /* reject callbacks during teardown */
     if(was_ready) for(unsigned i=0;i<LINTEL_NEPTUNE_MAX_CONTEXTS;i++)
-        if(n->contexts[i]) n->api.context_destroy(n->contexts[i]);
+        if(n->contexts[i] && !n->borrowed[i]) n->api.context_destroy(n->contexts[i]);
     memset(n,0,sizeof *n); n->next_fence_cookie=serial;
 }
 int lintel_neptune_caps(LintelNeptune *n,uint32_t version,void *out,size_t len) {
@@ -42,17 +42,26 @@ int lintel_neptune_context_create(LintelNeptune *n,uint32_t id,const char *name,
     if(r) return r;
     n->contexts[i]=id; n->poisoned[i]=0; return 0;
 }
+int lintel_neptune_context_borrow(LintelNeptune *n,uint32_t id) {
+    if(!n || !n->ready || !id || id>INT_MAX || context_index(n,id)>=0) return -1;
+    for(unsigned i=0;i<LINTEL_NEPTUNE_MAX_CONTEXTS;i++) if(!n->contexts[i]) {
+        n->contexts[i]=id; n->borrowed[i]=1; n->poisoned[i]=0; return 0;
+    }
+    return -1;
+}
 int lintel_neptune_context_destroy(LintelNeptune *n,uint32_t id) {
     if(!n || !n->ready) return -1;
     int i=context_index(n,id);if(i<0) return -1;
-    n->contexts[i]=0; n->poisoned[i]=0;
+    int borrowed=n->borrowed[i];
+    n->contexts[i]=0; n->poisoned[i]=0; n->borrowed[i]=0;
     for(unsigned j=0;j<LINTEL_NEPTUNE_MAX_PENDING;j++) {
         LintelNeptunePending *p=&n->pending[j];
         if(p->state==1 && p->completion.context_id==id) {
             p->completion.status=LINTEL_NEPTUNE_CANCELLED; p->state=2;
         }
     }
-    n->api.context_destroy(id);return 0;
+    if(!borrowed) n->api.context_destroy(id);
+    return 0;
 }
 int lintel_neptune_submit(LintelNeptune *n,uint32_t id,const void *data,size_t len) {
     if(!n || !n->ready || !data || !len || (len&3) ||

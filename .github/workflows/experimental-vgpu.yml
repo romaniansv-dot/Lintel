@@ -1,7 +1,7 @@
 name: Experimental virtual GPU transport
 on:
   push:
-    branches: [graphics/virtual-gpu-transport]
+    branches: [graphics/virtual-gpu-transport, graphics/neptune-device-control]
     paths:
       - 'windows/experimental/**'
       - 'windows/devices/virtio.*'
@@ -24,6 +24,15 @@ jobs:
       - name: Exercise actual PCI queue and GPU protocol code under UBSan
         env:
           CFLAGS: -fsanitize=undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+        run: sh windows/experimental/vgpu/run_tests.sh
+  gpu-controller-asan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise resource ownership and deferred replies under ASan
+        env:
+          CFLAGS: -fsanitize=address -fno-omit-frame-pointer
+          ASAN_OPTIONS: detect_leaks=1
         run: sh windows/experimental/vgpu/run_tests.sh
   ios-native-compile:
     runs-on: macos-26-intel
@@ -51,6 +60,7 @@ jobs:
             windows/experimental/gpu2d/control.c
             windows/experimental/neptune/neptune_bridge.c
             windows/experimental/vgpu/neptune_control.c
+            windows/experimental/vgpu/device_control.c
             windows/experimental/vgpu/vgpu.c
             windows/experimental/vgpu/aperture.c
             windows/experimental/vgpu/blob_window.c

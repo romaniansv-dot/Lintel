@@ -54,6 +54,8 @@ typedef struct NbStore NbStore;
 int nb_open(NbStore **out, const NbApi *, const NbMemory *);
 int nb_open_virgl(NbStore **out, const NbMemory *); /* optional blob_virgl.c */
 int nb_context_create(NbStore *, uint32_t id, NbToken *out);
+/* Named variant; copies name for the synchronous native create call. */
+int nb_context_create_named(NbStore *, uint32_t id, const char *, size_t, NbToken *out);
 int nb_context_destroy(NbStore *, NbToken);
 int nb_create(NbStore *, uint32_t id, NbToken context, uint32_t mem,
               uint32_t flags, uint64_t blob_id, uint64_t size,

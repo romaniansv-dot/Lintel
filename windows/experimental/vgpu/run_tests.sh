@@ -38,3 +38,16 @@ $cc -std=c11 -Wall -Wextra -Werror ${CFLAGS:-} -Iwindows/experimental/vgpu \
   windows/experimental/vgpu/blob_window.c windows/experimental/vgpu/tests/test_blob_window.c \
   -o "$build/blob-window"
 "$build/blob-window"
+
+$cc -std=c11 -Wall -Wextra -Werror -pedantic ${CFLAGS:-} -Iwindows/experimental/vgpu \
+  windows/experimental/neptune/neptune_bridge.c windows/experimental/neptune/blob_resources.c \
+  windows/experimental/vgpu/neptune_control.c windows/experimental/vgpu/device_control.c \
+  windows/experimental/vgpu/aperture.c windows/experimental/vgpu/blob_window.c \
+  windows/experimental/vgpu/tests/test_device_control.c -o "$build/device-control"
+"$build/device-control"
+# Linux UAPI layout assertions are independent of the bytewise portable decoder.
+if [ "$(uname -s)" = Linux ]; then
+  $cc -std=c11 -Wall -Wextra -Werror ${CFLAGS:-} \
+    windows/experimental/vgpu/tests/test_wire_layout.c -o "$build/wire-layout"
+  "$build/wire-layout"
+fi

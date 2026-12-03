@@ -1,0 +1,39 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef LINTEL_NEPTUNE_DEVICE_CONTROL_H
+#define LINTEL_NEPTUNE_DEVICE_CONTROL_H
+#include "neptune_control.h"
+#include "../neptune/blob_resources.h"
+typedef struct LintelDeviceControl LintelDeviceControl;
+typedef struct {
+    void *opaque;
+    /* Mandatory, synchronous, non-reentrant owner-loop callback. Success means
+     * ALL host CPU and GPU work referencing this context or its shared blobs
+     * has stopped and cannot resume until the next explicit controller call.
+     * Includes unfenced/failed submissions, native workers and DMA. Neither a
+     * CPU-ring fence nor bridge completion alone satisfies this contract.
+     * Failure changes no resource ownership. No fake implementation supplied. */
+    int (*quiesce_context)(void *,uint32_t);
+} LintelDeviceHost;
+/* Owns an exclusive renderer context AND resource namespace. Blob-only: rejects
+ * 2D creation and unsupported commands. NEVER combine with gpu2d/other clients
+ * on the same renderer namespace; future multiplexing needs a shared allocator
+ * and aggregate budget. Not bindable to vgpu's void reset/production transport.
+ * All operations/callbacks serialized. Zero-initialize *out before open.
+ * Renderer already initialized; API tables copied. No feature advertisement. */
+int lintel_device_open(LintelDeviceControl **out,const LintelNeptuneApi *,
+                       const NbApi *,const NbMemory *,const LintelDeviceHost *);
+/* Input must be an owned immutable snapshot; byte lengths include ctrl header.
+ * a/q MUST NOT overlap. Return conventions match neptune_control_execute. */
+size_t lintel_device_execute(LintelDeviceControl *,uint64_t ticket,
+                             const uint8_t *q,size_t length,uint8_t *a,size_t capacity);
+int lintel_device_take_response(LintelDeviceControl *,uint64_t *,uint8_t a[24]);
+int lintel_device_signal_fence(LintelDeviceControl *,uint32_t,uint32_t,uint64_t);
+/* Stops submissions before quiesce. On ANY cleanup/quiesce failure enters a
+ * blocked state: only reset/close retry and callbacks allowed; no RAM, window,
+ * API or object may be freed. Partial cleanup is legal; failed leases retained.
+ * Success cancels/discards old tickets, preserves nonrecycling store/fence IDs.
+ * Host must invalidate retained virtqueue tickets AFTER successful reset.
+ * Never install either function in the existing void VirtIO reset callback. */
+int lintel_device_reset(LintelDeviceControl *);
+int lintel_device_close(LintelDeviceControl **);
+#endif

@@ -1,0 +1,124 @@
+# Unified experimental Neptune device controller
+
+Prerequisite only; no production registration, PCI BAR, advertised feature bits,
+Windows driver, hardware draw or performance claim. `device_control.c` composes
+actual `NbStore`, `LintelNeptune`, `LintelNptControl` and caller-provided memory
+callbacks. It is intentionally NOT bound to the existing VirtIO transport.
+
+## Ownership and host contracts
+
+- `lintel_device_open` owns a private store, bridge and command decoder. Both
+  API tables MUST refer to the same initialized native renderer. The store alone
+  creates/destroys native contexts. The bridge explicitly borrows those contexts
+  through `lintel_neptune_context_borrow`; forgetting or closing a borrowed
+  context never invokes the native destructor. Existing bridge-owned context
+  create/destroy/close behavior is unchanged. `nb_context_create_named` preserves
+  the validated guest debug name; the old unnamed store API remains supported.
+- The host delegates an EXCLUSIVE renderer resource/context ID namespace to the
+  controller. No parallel native renderer clients or 2D resource pool may share
+  it. Unsupported commands, including RESOURCE_CREATE_2D/CREATE_3D/scanout, are
+  rejected, not forwarded. This avoids independent 2D/blob ID and budget pools;
+  a future mixed device MUST implement a shared namespace allocator/admission
+  budget. This standalone blob-only adapter is not that mixed device.
+- Every operation and forwarded renderer callback runs on ONE serialized owner
+  loop. Calls are non-reentrant, including host callbacks. Requests are owned,
+  immutable snapshots, not live guest RAM; request and response must not overlap.
+  The store owns copied iovec/span metadata and stable pin leases. Resource and
+  context wire IDs map to nonrecycling internal tokens, not raw host pointers.
+- `LintelDeviceHost.quiesce_context` is mandatory even if only unfenced submits
+  are used. Zero means all host CPU workers, native callbacks, GPU commands and
+  DMA accessing that context or its shared blobs are truly stopped and remain
+  stopped until the controller next explicitly submits/resumes work. Real host
+  implementations must include work accepted before fence-creation failure.
+  A Neptune CPU command-ring fence, a polled completion, or an idle vCPU is NOT
+  GPU proof. No production quiescence implementation is supplied here.
+- Cleanup conservatively quiesces ALL live contexts before detach, unmap,
+  unref, context destruction and reset (foreign context attachments are possible).
+  Mapping also quiesces first because a failed map may need unmap rollback.
+  Aperture revocation happens before native unmap; resources/metadata/leases are
+  released before the store destroys the native context. The bridge then forgets
+  its borrow, cancelling pending replies without another native destruction.
+
+## Failure-aware lifecycle
+
+`lintel_device_reset` and `lintel_device_close` return errors. Reset blocks new
+requests before invoking quiescence. Missing quiescence is rejected at open;
+failed quiescence releases nothing. Cleanup failure retains ownership for retry;
+partial successful cleanup is legal. Failed map operations conservatively block
+all subsequent requests as well, since backend rollback may have failed.
+
+While blocked, only reset/close retry and fence callbacks are allowed; execute
+returns an error and no deferred reply is published. Retain the controller,
+renderer, window, aperture, RAM and pin providers. Do not reuse/free RAM, reset
+the renderer or destroy native contexts independently. After successful reset,
+old deferred responses are discarded, host retained queue tickets must be
+invalidated, and the same controller may be reused. Fence cookies, store tokens
+and decoder request serials are not recycled across reset. After successful
+close, the host must never forward another callback to the freed object; use
+real native quiescence and callback deregistration/lifetime synchronization.
+
+The existing VirtIO reset callback returns void and cannot preserve/report these
+failures. DO NOT install controller cleanup there or bind this adapter through
+`lintel_vgpu_bind_neptune_for_bringup`. A failure-aware transport lifecycle and
+real backend quiescence are prerequisites to that integration. Existing transport
+and accepted-only decoder tests continue to test their original independent path.
+
+## Bounded wire dispatcher
+
+Bytewise little-endian decoding, no packet structure casts. Linux UAPI
+`linux/virtio_gpu.h` is independently checked in `tests/test_wire_layout.c`:
+
+| Command | Opcode | Exact bytes |
+| --- | --- | --- |
+| RESOURCE_CREATE_BLOB | 0x10c | 56 + 16 * nr_entries |
+| RESOURCE_MAP_BLOB | 0x208 | 40 (offset at 32) |
+| RESOURCE_UNMAP_BLOB | 0x209 | 32 |
+| CTX_ATTACH_RESOURCE / CTX_DETACH_RESOURCE | 0x202 / 0x203 | 32 |
+| RESOURCE_UNREF | 0x102 | 32 |
+| CTX_CREATE / CTX_DESTROY | 0x200 / 0x201 | 96 / 24 |
+| GET_CAPSET_INFO / GET_CAPSET | 0x108 / 0x109 | 32 |
+| SUBMIT_3D | 0x207 | 32 + size |
+
+MAP_INFO response is 32 bytes, type 0x1106, cache info at 24 and zero padding.
+Map/unmap/unref require context zero; blob create and attach/detach require a
+live context. CTX_CREATE accepts only capset 7, not guessed extended flags.
+Header/payload padding, flags and ring-info combinations are checked; ring info
+is accepted only for fenced SUBMIT_3D. Count is bounded before length arithmetic.
+The store validates resource flags, memory modes, signed renderer IDs, span
+length sums/address overflow, resource/aggregate budgets, mapping intervals,
+alignment, pointer ranges and leases. Invalid/truncated/trailing packets fail
+before side effects; insufficient output capacity never performs a map.
+
+Fenced SUBMIT_3D retains an opaque queue ticket until the existing bridge's exact
+context/ring/nonrecycled cookie completes. Duplicate live tickets, stale callback
+cookies and post-reset notifications are rejected. Fence creation failure after
+acceptance yields a failed deferred response and poisons the context; commands
+are not retried. Successful synchronous/unfenced operations mean accepted host
+calls, not GPU execution. Native submission payloads still require backend
+validation; this adapter does not sandbox Neptune commands.
+
+## Executable evidence
+
+`sh windows/experimental/vgpu/run_tests.sh` runs the real store/bridge/decoder/
+window together against a mock native backend. The unified suite reports 1131
+assertion checks, including backend create failure, copied metadata and leases,
+request/flag/length/overflow rejection, duplicate IDs/tickets, deferred and
+cancelled replies, fence poisoning, stale cookies after reset and ID reuse,
+mandatory quiescence failure, map rollback/unmap quarantine, cleanup retry,
+quiesce-before-unref ordering, borrowed vs owned native destruction and blocked
+submissions. Check counts include repeated backend-contract assertions; they
+are not 1131 distinct scenarios.
+
+Existing suites remain: 41 transport, 25 decoder, 22 aperture, 16 store/window
+cases, old accepted-only bridge tests, 21 fence lifecycle cases, 189 store checks
+(including stale/wrong-kind tokens). Linux UAPI compile-time size/offset/opcode
+assertions independently verify wire structures. Run with CFLAGS sanitizer flags
+for the transport/controller suites; `SANITIZE=1 .../test_blob_resources.sh`
+runs store sanitizers. CI also compiles the new controller for ARM64 iPhone SDK
+on macos-26-intel; compile success is not runtime/hardware evidence.
+
+Remaining: actual backend CPU+GPU quiescence, host stable writable-RAM pinning,
+failure-aware transport reset/close and callback lifetime wiring, shared 2D/blob
+namespace if mixed rendering is needed, native GPU-visible resource integration,
+production board/BAR/feature negotiation, Windows ARM64 guest driver and an
+actual guest draw/capture on hardware. No iPhone hardware was available.
