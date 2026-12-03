@@ -29,10 +29,20 @@ jobs:
           /tmp/test-ram-plan
       - name: Test input refresh and CPU identity
         run: |
-          cc -std=c11 -Wall -Wextra -Werror -Iwindows/devices windows/tests/test_input_cpu_identity.c -o /tmp/test-input-cpu
-          /tmp/test-input-cpu
-          cc -std=c11 -Wall -Wextra -Werror -Iwindows/devices windows/tests/test_smbios_identity.c -o /tmp/test-smbios
-          /tmp/test-smbios
+          set -euo pipefail
+          for name in input_cpu_identity smbios_identity; do
+            if ! cc -std=c11 -Wall -Wextra -Werror -Iwindows/devices "windows/tests/test_${name}.c" -o "/tmp/test-${name}" 2>/tmp/lintel-test-error; then
+              echo "::error::${name} compilation failed: $(tr '\n' ' ' </tmp/lintel-test-error | cut -c1-2000)"
+              cat /tmp/lintel-test-error
+              exit 1
+            fi
+            if ! "/tmp/test-${name}" >/tmp/lintel-test-out 2>&1; then
+              echo "::error::${name} failed: $(tr '\n' ' ' </tmp/lintel-test-out | cut -c1-2000)"
+              cat /tmp/lintel-test-out
+              exit 1
+            fi
+            cat /tmp/lintel-test-out
+          done
       - name: Test display change detection
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Iwindows/devices windows/tests/test_fb_frame_hash.c -o /tmp/test-fb-frame-hash
