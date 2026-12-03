@@ -1,0 +1,38 @@
+name: Windows VM RAM lifetime
+on:
+  push:
+    paths: ['windows/host/winvm*', 'windows/tests/test_winvm_ram_lifetime.c', '.github/workflows/winvm-ram-lifetime.yml']
+  pull_request:
+    paths: ['windows/host/winvm*', 'windows/tests/test_winvm_ram_lifetime.c', '.github/workflows/winvm-ram-lifetime.yml']
+permissions:
+  contents: read
+concurrency:
+  group: ram-lifetime-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  portable-lifetime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          for flags in '-O2' '-O1 -g -fsanitize=address' '-O1 -g -fsanitize=undefined'; do
+            cc -std=c11 -Wall -Wextra -Werror -pthread $flags windows/tests/test_winvm_ram_lifetime.c -o /tmp/ram-lifetime
+            /tmp/ram-lifetime
+          done
+  iphone-owner-compile:
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          xcrun --sdk iphoneos clang --target=arm64-apple-ios16.0 \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -std=gnu11 -fblocks \
+            -Werror=implicit-function-declaration -fsyntax-only \
+            -Iwindows/core -Iwindows/devices -Iwindows/host windows/host/winvm.c

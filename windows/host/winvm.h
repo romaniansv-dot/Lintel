@@ -19,7 +19,7 @@ typedef struct HvWinVmConfig {
     size_t jit_bytes;
     void *jit_rx;             /* Optional split RX/RW JIT pointers for iOS TXM */
     void *jit_rw;
-    void *prealloc_ram;       /* Optional pre-allocated Guest RAM (ledger-exempt on iOS) */
+    void *prealloc_ram;       /* Optional pre-allocated Guest RAM; caller MUST retain through process exit (ledger-exempt on iOS). */
     int no_net;
     int enable_sound;
     int log;
@@ -52,6 +52,19 @@ void hv_winvm_usb_stats(int *kbd_ready, int *tab_ready, uint64_t *delivered);
 void hv_winvm_engine_stats(uint64_t *jit_used_bytes, uint64_t *jit_cap_bytes,
                            uint64_t *jit_full_flushes, uint64_t *wfi_ticks);
 int hv_winvm_share_up(void);
+
+/* Concrete NbMemory-compatible callbacks for this single-boot process-owned
+ * engine only. Success validates the ENTIRE writable RAM span, excluding ROM,
+ * MMIO, holes, wrapped and cross-region ranges. Engine publication is acquire/
+ * release synchronized; the RAM table is immutable afterward. Output pointers
+ * are cleared on failure. opaque is unused; successful lease names the static
+ * process owner. Unpin does NOT free mappings: all WinVM RAM remains allocated
+ * until process exit. Stop is NOT a CPU join/GPU quiescence/cleanup operation.
+ * Do not reuse for a remappable/reusable VM or free/mutate the returned raw
+ * machine independently. No device/3D feature or RAM aperture is enabled. */
+int hv_winvm_pin_guest_ram(void *opaque, uint64_t pa, size_t len,
+                          void **host, void **lease);
+void hv_winvm_unpin_guest_ram(void *opaque, void *lease);
 
 HvMachine *hv_winvm_machine(void);
 HvWinVirt *hv_winvm_board(void);
