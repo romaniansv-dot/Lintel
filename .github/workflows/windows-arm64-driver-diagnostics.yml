@@ -1,0 +1,55 @@
+name: Windows GPU build diagnostic receipt
+on:
+  workflow_dispatch:
+  push:
+    branches: [graphics/windows-arm64-driver-build]
+    paths: ['.github/workflows/windows-arm64-driver-diagnostics.yml']
+  workflow_run:
+    workflows: ['Windows ARM64 Neptune driver']
+    types: [completed]
+permissions:
+  contents: read
+jobs:
+  receipt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      # No checkout or execution of repository/build source in this job.
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const runs = (await github.rest.actions.listWorkflowRunsForRepo({
+              ...context.repo, branch: 'graphics/windows-arm64-driver-build',
+              status: 'completed', per_page: 50
+            })).data.workflow_runs;
+            const run = runs.find(r => r.name === 'Windows ARM64 Neptune driver' && r.conclusion === 'failure');
+            if (!run) { core.info('No failed driver package build to diagnose'); return; }
+            const jobs = (await github.rest.actions.listJobsForWorkflowRun({
+              ...context.repo, run_id: run.id, per_page: 20
+            })).data.jobs;
+            const job = jobs.find(j => j.name === 'native-arm64-package');
+            if (!job) throw new Error('Missing native driver job');
+            const response = await github.rest.actions.downloadJobLogsForWorkflowRun({
+              ...context.repo, job_id: job.id
+            });
+            const raw = typeof response.data === 'string' ? response.data : Buffer.from(response.data).toString('utf8');
+            const tail = raw.replace(/\x1b\[[0-9;]*m/g, '').replace(/```/g, "'''")
+              .split('\n').slice(-140).join('\n').slice(-16000);
+            const body = [
+              '### Windows ARM64 driver failure diagnostic',
+              `Failed build: ${job.html_url}`,
+              `Source: ${run.head_sha}`,
+              ...(job.steps || []).map(s => `${s.number}. ${s.name}: ${s.conclusion || s.status}`),
+              '```text\n' + tail + '\n```',
+              'A failed compile/package check is not a working driver artifact or GPU result.'
+            ].join('\n\n');
+            const prs = (await github.rest.pulls.list({
+              ...context.repo, head: `${context.repo.owner}:graphics/windows-arm64-driver-build`,
+              state: 'open', per_page: 5
+            })).data;
+            if (prs.length) await github.rest.issues.createComment({
+              ...context.repo, issue_number: prs[0].number, body
+            });

@@ -1,0 +1,161 @@
+name: Windows ARM64 Neptune driver
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [graphics/windows-arm64-driver-build]
+    paths:
+      - '.github/workflows/windows-arm64-gpu-driver.yml'
+      - 'windows/experimental/neptune/windows-driver/**'
+  pull_request:
+    paths:
+      - '.github/workflows/windows-arm64-gpu-driver.yml'
+      - 'windows/experimental/neptune/windows-driver/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-arm64-driver-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  native-arm64-package:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      # Same workarounds as the pinned upstream workflow: its runner's WDK
+      # has unusable x86 InfVerif/ApiValidator tools. NOT release validation.
+      SkipPackageVerification: 'true'
+      ApiValidator_Enable: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: utmapp/build-viogpu3d
+          ref: 51c5c4e040a1148e751ef62310533a1d9a79a315
+          path: _deps/build-viogpu3d
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: utmapp/viogpu-wddm
+          ref: d25bb08c4a9cfb034f4db9ea9e2982a8be02e86b
+          path: _deps/viogpu-wddm
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: utmapp/mesa
+          ref: 68b837cda82b83e4778f60dc40b471b0545ea9c3
+          path: _deps/mesa
+          persist-credentials: false
+      - name: Check pinned sources and validator syntax
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pins = @{
+            'build-viogpu3d' = '51c5c4e040a1148e751ef62310533a1d9a79a315'
+            'viogpu-wddm' = 'd25bb08c4a9cfb034f4db9ea9e2982a8be02e86b'
+            'mesa' = '68b837cda82b83e4778f60dc40b471b0545ea9c3'
+          }
+          foreach ($name in $pins.Keys) {
+            $head = git -C "_deps/$name" rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $head -ne $pins[$name]) { throw "Wrong source: $name" }
+          }
+          $tokens = $null; $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $PWD 'windows/experimental/neptune/windows-driver/validate-package.ps1'),
+            [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count) { throw ($errors | Out-String) }
+      - name: Compile actual native ARM64 UMD and WDDM package
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # A successful PowerShell script need not assign LASTEXITCODE.
+          $global:LASTEXITCODE = 0
+          & ./_deps/build-viogpu3d/build.ps1 -Target all -Arch arm64 -Os Win11 -Sign test `
+            -KmdSource (Join-Path $PWD '_deps/viogpu-wddm') `
+            -UmdSource (Join-Path $PWD '_deps/mesa')
+          $ok = $?
+          if (-not $ok -or $global:LASTEXITCODE -ne 0) { throw "Driver build failed: $global:LASTEXITCODE" }
+      - name: Validate actual package and record provenance
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $PWD '_deps/build-viogpu3d/out/Win11'
+          & ./windows/experimental/neptune/windows-driver/validate-package.ps1 `
+            -Package (Join-Path $out 'viogpu3d-arm64') `
+            -Manifest (Join-Path $out 'viogpu3d-arm64.json') `
+            -Certificate (Join-Path $PWD '_deps/viogpu-wddm/build/VirtIOTestCert.cer') `
+            -Report (Join-Path $out 'lintel-validation.json')
+          $licenses = Join-Path $out 'source-licenses'
+          New-Item -ItemType Directory -Force $licenses | Out-Null
+          Copy-Item _deps/viogpu-wddm/LICENSE (Join-Path $licenses 'viogpu-wddm-LICENSE')
+          Copy-Item _deps/mesa/licenses (Join-Path $licenses 'mesa-licenses') -Recurse
+          Copy-Item _deps/mesa/docs/license.rst (Join-Path $licenses 'mesa-license.rst')
+          Copy-Item _deps/viogpu-wddm/build/VirtIOTestCert.cer $out
+          Copy-Item windows/experimental/neptune/windows-driver/README.md (Join-Path $out 'LINTEL-README.md')
+          $sources = [ordered]@{
+            lintel = $env:GITHUB_SHA
+            kmd = 'd25bb08c4a9cfb034f4db9ea9e2982a8be02e86b'
+            mesa = '68b837cda82b83e4778f60dc40b471b0545ea9c3'
+            build = '51c5c4e040a1148e751ef62310533a1d9a79a315'
+            target = 'Windows 11 native ARM64 only'
+            signature = 'Public upstream test certificate; NOT production signing'
+            run = "https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            hardware_execution_verified = $false
+            lintel_guest_3d_verified = $false
+          }
+          $sources | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 (Join-Path $out 'lintel-sources.json')
+      - name: Upload validated development package
+        uses: actions/upload-artifact@v4
+        with:
+          name: lintel-windows11-neptune-native-arm64
+          path: _deps/build-viogpu3d/out/Win11
+          if-no-files-found: error
+          retention-days: 7
+      - name: Preserve build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-arm64-driver-failure-logs
+          path: |
+            _deps/viogpu-wddm/build_*.log
+            _deps/build-viogpu3d/build/umd/arm64/meson-logs
+          if-no-files-found: ignore
+          retention-days: 7
+  build-receipt:
+    needs: native-arm64-package
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      # Isolated receipt: no checkout/execution of build source with a write token.
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const run_id = context.runId;
+            const jobs = (await github.rest.actions.listJobsForWorkflowRun({...context.repo, run_id, per_page: 20})).data.jobs;
+            const build = jobs.find(j => j.name === 'native-arm64-package');
+            if (!build) throw new Error('Missing package build');
+            const parts = ['### Windows ARM64 driver build receipt',
+              `Run: ${build.html_url}`, `Source: ${context.sha}`,
+              `Package job: ${build.conclusion || build.status}`,
+              ...(build.steps || []).map(s => `${s.number}. ${s.name}: ${s.conclusion || s.status}`)];
+            if (build.conclusion === 'failure') {
+              const response = await github.rest.actions.downloadJobLogsForWorkflowRun({...context.repo, job_id: build.id});
+              const raw = typeof response.data === 'string' ? response.data : Buffer.from(response.data).toString('utf8');
+              const tail = raw.replace(/\x1b\[[0-9;]*m/g, '').replace(/```/g, '[backticks]')
+                .split('\n').slice(-160).join('\n').slice(-16000);
+              parts.push('```text\n' + tail + '\n```');
+            }
+            const artifacts = (await github.rest.actions.listWorkflowRunArtifacts({...context.repo, run_id, per_page: 20})).data.artifacts;
+            for (const a of artifacts) parts.push(`Artifact available in this run: ${a.name}`);
+            parts.push('A successful package build is not proof of hardware execution or working Lintel guest3D. Development test certificate only.');
+            const prs = (await github.rest.pulls.list({...context.repo,
+              head: `${context.repo.owner}:graphics/windows-arm64-driver-build`, state: 'open', per_page: 5})).data;
+            if (prs.length) await github.rest.issues.createComment({...context.repo, issue_number: prs[0].number, body: parts.join('\n\n')});
