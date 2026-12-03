@@ -1,0 +1,27 @@
+name: Experimental Neptune blob resource regression
+on:
+  push:
+    branches: [graphics/neptune-blob-resources]
+    paths:
+      - windows/experimental/neptune/blob_resources.*
+      - windows/experimental/neptune/blob_virgl.c
+      - windows/experimental/neptune/test_blob_resources.*
+      - .github/workflows/neptune-blob-resources.yml
+  pull_request:
+    paths:
+      - windows/experimental/neptune/blob_resources.*
+      - windows/experimental/neptune/blob_virgl.c
+      - windows/experimental/neptune/test_blob_resources.*
+      - .github/workflows/neptune-blob-resources.yml
+permissions:
+  contents: read
+jobs:
+  portable-mocks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Strict C11, UBSan and ASan mock regression
+        env:
+          SANITIZE: '1'
+        run: sh windows/experimental/neptune/test_blob_resources.sh
