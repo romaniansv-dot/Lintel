@@ -1,0 +1,29 @@
+name: Experimental Neptune bridge tests
+on:
+  push:
+    branches: [experimental/neptune-acceleration]
+    paths: ['windows/experimental/neptune/**', '.github/workflows/experimental-neptune.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned upstream renderer headers
+        uses: actions/checkout@v4
+        with:
+          repository: utmapp/virglrenderer
+          ref: dd0652b13e589c4c124ea79123a3adcd85173f4f
+          path: upstream-virgl
+      - name: Test bridge and check renderer ABI
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd windows/experimental/neptune
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined neptune_bridge.c test_neptune.c -o test_neptune
+          ./test_neptune
+          mkdir -p "$RUNNER_TEMP/virgl-headers"
+          printf '#pragma once\n' > "$RUNNER_TEMP/virgl-headers/virgl-version.h"
+          cc -std=c11 -Wall -Wextra -Werror -I../../../upstream-virgl/src -I"$RUNNER_TEMP/virgl-headers" -c virgl_bind.c -o virgl_bind.o
