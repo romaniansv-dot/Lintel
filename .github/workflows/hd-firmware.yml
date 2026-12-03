@@ -21,6 +21,7 @@ jobs:
           sparse-checkout: |
             roms/edk2-build.py
             roms/edk2-build.config
+            pc-bios/edk2-arm-vars.fd.bz2
       - name: Check out the pinned EDK2 source and dependencies
         uses: actions/checkout@v4
         with:
@@ -40,10 +41,19 @@ jobs:
       - name: Boot-test custom, fallback, and invalid modes
         run: |
           set -euo pipefail
-          code="$(realpath qemu/pc-bios/edk2-aarch64-code.fd)"
-          vars="$(find qemu/roms/edk2/Build/ArmVirtQemu-AARCH64 -name QEMU_VARS.fd -print -quit)"
-          test -n "$vars"
-          python3 windows/tests/test_hd_gop.py "$code" "$(realpath "$vars")"
+          if [ ! -f qemu/pc-bios/edk2-aarch64-code.fd ]; then
+            echo "::error::Built AArch64 firmware not found in qemu/pc-bios"; find qemu -name '*aarch64*fd' -print; exit 1
+          fi
+          if [ ! -f qemu/pc-bios/edk2-arm-vars.fd.bz2 ]; then
+            echo "::error::Pinned UEFI vars template is missing"; exit 1
+          fi
+          bzip2 -dc qemu/pc-bios/edk2-arm-vars.fd.bz2 > /tmp/lintel-test-vars.fd
+          if ! python3 windows/tests/test_hd_gop.py "$(realpath qemu/pc-bios/edk2-aarch64-code.fd)" /tmp/lintel-test-vars.fd > /tmp/lintel-gop-test.log 2>&1; then
+            cat /tmp/lintel-gop-test.log
+            echo "::error::Firmware GOP boot test failed: $(tr '\n' ' ' </tmp/lintel-gop-test.log | tail -c 2500)"
+            exit 1
+          fi
+          cat /tmp/lintel-gop-test.log
       - name: Prepare named firmware and checksum
         run: |
           mkdir -p firmware-output
