@@ -1,0 +1,102 @@
+name: Experimental iPhone DXMT source build
+on:
+  workflow_dispatch:
+  push:
+    branches: [graphics/ios-dxmt-backend]
+    paths: ['ci/ios-dxmt/**', '.github/workflows/ios-dxmt-backend.yml']
+  pull_request:
+    paths: ['ci/ios-dxmt/**', '.github/workflows/ios-dxmt-backend.yml']
+permissions:
+  contents: read
+concurrency:
+  group: ios-dxmt-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+jobs:
+  iphone-source-build:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    env:
+      JOBS: '3'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pinned headless DXMT sources
+        uses: actions/checkout@v4
+        with:
+          repository: utmapp/dxmt
+          ref: 1fe2e752c98207518a99c9322482f63ebb9f0232
+          path: upstream-dxmt
+          persist-credentials: false
+      - name: Pinned DirectX headers from DXMT gitlink
+        uses: actions/checkout@v4
+        with:
+          repository: misyltoad/mingw-directx-headers
+          ref: 9df86f2341616ef1888ae59919feaa6d4fad693d
+          path: upstream-dxmt/include/native/directx
+          persist-credentials: false
+      - name: Native ABI pin shared with macos-next renderer
+        uses: actions/checkout@v4
+        with:
+          repository: osy/directx-native
+          ref: 942bd55dc51c06ec6b905bbf64ebab8e913aed43
+          path: upstream-dxmt/subprojects/directx-native
+          persist-credentials: false
+      - name: Pinned LLVM 15.0.7 sources (dereferenced release tag)
+        uses: actions/checkout@v4
+        with:
+          repository: llvm/llvm-project
+          ref: 8dfdcc7b7bf66834a761bd8de445840ef68e4d1a
+          path: upstream-llvm
+          persist-credentials: false
+      - name: Toolchain and exact source checks
+        id: tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv build-tools
+          build-tools/bin/pip install meson==1.10.0 ninja==1.13.0 cmake==3.31.6
+          echo "$PWD/build-tools/bin" >> "$GITHUB_PATH"
+          mkdir -p build/ios-dxmt/logs
+          python3 ci/ios-dxmt/check-pins.py
+          python3 -m unittest discover -s ci/ios-dxmt -p 'test_*.py' -v
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphoneos metal --version
+          echo "sdk=$(xcrun --sdk iphoneos --show-sdk-version)" >> "$GITHUB_OUTPUT"
+          echo "xcode=$(xcodebuild -version | tr '\n ' '--')" >> "$GITHUB_OUTPUT"
+      - name: Restore only installed target LLVM libraries and headers
+        id: llvm-cache
+        uses: actions/cache@v4
+        with:
+          path: build/ios-dxmt/llvm-ios
+          key: llvm15-iphone-arm64-v1-${{ runner.os }}-${{ steps.tools.outputs.xcode }}-${{ steps.tools.outputs.sdk }}-${{ hashFiles('ci/ios-dxmt/build-llvm.sh', 'ci/ios-dxmt/pins.json') }}
+      - name: Compile native TableGen then target iOS LLVM static libraries
+        if: steps.llvm-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ci/ios-dxmt/build-llvm.sh 2>&1 | tee build/ios-dxmt/logs/llvm.txt
+      - name: Compile and link real iPhone DXMT; validate and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ci/ios-dxmt/build-backend.sh 2>&1 | tee build/ios-dxmt/logs/dxmt.txt
+      - name: Unsigned backend artifact (only after successful compilation and checks)
+        uses: actions/upload-artifact@v4
+        with:
+          name: dxmt-iphoneos-arm64-unsigned
+          path: build/ios-dxmt/dxmt-iphoneos-arm64-unsigned.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build diagnostics (never labeled a backend)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-dxmt-build-diagnostics
+          path: |
+            build/ios-dxmt/logs
+            build/ios-dxmt/dxmt/meson-logs
+            build/ios-dxmt/llvm-target/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: ignore
+          retention-days: 7
