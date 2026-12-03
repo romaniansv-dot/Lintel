@@ -1,0 +1,6 @@
+{
+  "upstream-dxmt": "1fe2e752c98207518a99c9322482f63ebb9f0232",
+  "upstream-llvm": "8dfdcc7b7bf66834a761bd8de445840ef68e4d1a",
+  "upstream-dxmt/include/native/directx": "9df86f2341616ef1888ae59919feaa6d4fad693d",
+  "upstream-dxmt/subprojects/directx-native": "942bd55dc51c06ec6b905bbf64ebab8e913aed43"
+}
