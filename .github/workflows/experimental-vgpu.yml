@@ -1,0 +1,49 @@
+name: Experimental virtual GPU transport
+on:
+  push:
+    branches: [graphics/virtual-gpu-transport]
+    paths:
+      - 'windows/experimental/**'
+      - 'windows/devices/virtio.*'
+      - '.github/workflows/experimental-vgpu.yml'
+  pull_request:
+    paths:
+      - 'windows/experimental/**'
+      - 'windows/devices/virtio.*'
+      - '.github/workflows/experimental-vgpu.yml'
+permissions:
+  contents: read
+jobs:
+  gpu-transport-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise actual PCI queue and GPU protocol code under UBSan
+        env:
+          CFLAGS: -fsanitize=undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+        run: sh windows/experimental/vgpu/run_tests.sh
+  ios-native-compile:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile transport with real ARM64 iPhone SDK and engine headers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/vgpu-objects
+          sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+          cc=$(xcrun --sdk iphoneos --find clang)
+          files=(
+            windows/devices/virtio.c
+            windows/experimental/gpu2d/gpu2d.c
+            windows/experimental/gpu2d/control.c
+            windows/experimental/neptune/neptune_bridge.c
+            windows/experimental/vgpu/neptune_control.c
+            windows/experimental/vgpu/vgpu.c
+          )
+          for source in "${files[@]}"; do
+            "$cc" -arch arm64 -isysroot "$sdk" -miphoneos-version-min=17.0 \
+              -std=c11 -Wall -Wextra -Werror \
+              -Iwindows/core -Iwindows/host -Iwindows/devices -Iwindows/experimental/vgpu \
+              -c "$source" -o "/tmp/vgpu-objects/$(basename "$source").o"
+          done

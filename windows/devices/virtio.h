@@ -38,11 +38,17 @@ typedef struct HvVirtio {
     uint64_t features, driver_features;
     uint32_t dfsel, gfsel;
     uint8_t status, isr, config_gen;
+    /* Opt-in strict descriptor validation for async backends. Existing
+     * network/storage/input devices retain their established pop behavior. */
+    uint8_t strict_queues;
     uint16_t qsel, nq;
     HvVirtq q[HV_VIRTQ_MAX];
     uint8_t config[256];
     uint32_t config_len;
     void (*notify)(struct HvVirtio *v, int q);
+    /* Called before a guest status=0 reset clears the queue state. Device
+     * backends cancel outstanding work and discard stale completions here. */
+    void (*reset)(struct HvVirtio *v);
     void (*config_write)(struct HvVirtio *v, uint32_t off, uint64_t val, unsigned size);
     void *dev;
 } HvVirtio;

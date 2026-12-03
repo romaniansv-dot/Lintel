@@ -32,6 +32,7 @@ static void add_cap(HvVirtio *v, uint8_t at, uint8_t next, uint8_t type, uint32_
 }
 
 static void reset(HvVirtio *v) {
+    if (v->reset) v->reset(v);
     v->driver_features = 0;
     v->dfsel = v->gfsel = 0;
     v->status = 0;
@@ -73,8 +74,13 @@ static void set64(uint64_t *f, uint64_t off, uint64_t v, unsigned size) {
     else *f = (*f & ~0xffffffffull) | (uint32_t)v;
 }
 
+static int broken_ring(HvVirtio *v);
 static void common_write(HvVirtio *v, uint64_t off, uint64_t val, unsigned size) {
     HvVirtq *q = v->qsel < v->nq ? &v->q[v->qsel] : NULL;
+    if(v->strict_queues && q && q->enabled &&
+       (off==0x18 || (off>=0x20 && off<=0x34) || (off==0x1c && val!=1))) {
+        (void)broken_ring(v);return;
+    }
     switch (off) {
     case 0x00: v->dfsel = (uint32_t)val; break;
     case 0x08: v->gfsel = (uint32_t)val; break;
@@ -166,7 +172,62 @@ void hv_virtio_interrupt(HvVirtio *v) {
     hv_pci_set_intx(&v->pci, 1);
 }
 
-int hv_virtq_pop(HvVirtio *v, int qi, HvVirtqElem *e) {
+/* Invalid rings must not advance or replace an outstanding asynchronous
+ * request. Request a device reset and notify the driver via config interrupt. */
+static int broken_ring(HvVirtio *v) {
+    v->status |= 0x40; /* DEVICE_NEEDS_RESET */
+    v->isr |= 2;
+    hv_pci_set_intx(&v->pci, 1);
+    return -1;
+}
+
+static int strict_virtq_pop(HvVirtio *v, int qi, HvVirtqElem *e) {
+    if (!v || !e || qi < 0 || qi >= v->nq || qi >= HV_VIRTQ_MAX) return -1;
+    HvVirtq *q = &v->q[qi];
+    if (v->status & 0xc0) return 0;
+    if (!q->size || q->size > HV_VIRTQ_MAX_SIZE || (q->size & (q->size - 1)) ||
+        (q->desc & 15) || (q->avail & 1) || (q->used & 3) ||
+        q->desc > UINT64_MAX - 16u*q->size ||
+        q->avail > UINT64_MAX - (4u+2u*q->size) ||
+        q->used > UINT64_MAX - (4u+8u*q->size)) return broken_ring(v);
+    uint16_t *avail = hv_phys_ptr(v->m, q->avail, 4u + 2u*q->size);
+    if (!avail) return broken_ring(v);
+    uint16_t idx = __atomic_load_n(&avail[1], __ATOMIC_ACQUIRE);
+    if (q->last_avail == idx) return 0;
+    if ((uint16_t)(idx-q->last_avail) > q->size) return broken_ring(v);
+    if (!hv_phys_ptr(v->m,q->desc,16u*q->size) ||
+        !hv_phys_ptr(v->m,q->used,4u+8u*q->size)) return broken_ring(v);
+    uint16_t head = __atomic_load_n(&avail[2+q->last_avail%q->size],__ATOMIC_RELAXED);
+    if (head >= q->size || q->out[head]) return broken_ring(v);
+    HvVirtqElem candidate = {.head=head};
+    uint8_t visited[HV_VIRTQ_MAX_SIZE] = {0};
+    uint16_t i=head;
+    for (unsigned steps=0; steps<HV_VIRTQ_MAX_SEGS; ++steps) {
+        if (i>=q->size || visited[i]) return broken_ring(v);
+        visited[i]=1;
+        const uint8_t *d=hv_phys_ptr(v->m,q->desc+16u*i,16);
+        if (!d) return broken_ring(v);
+        uint64_t addr;uint32_t len;uint16_t flags,next;
+        memcpy(&addr,d,8);memcpy(&len,d+8,4);
+        memcpy(&flags,d+12,2);memcpy(&next,d+14,2);
+        /* Indirect descriptors are not advertised. Never follow unnegotiated
+         * guest tables, cycles, or reserved descriptor flags. */
+        if ((flags & ~(DESC_F_NEXT|DESC_F_WRITE)) ||
+            addr>UINT64_MAX-len || (len && !hv_phys_ptr(v->m,addr,len)))
+            return broken_ring(v);
+        candidate.seg[candidate.nseg++] = (HvVirtqSeg){addr,len,(flags&DESC_F_WRITE)!=0};
+        if (!(flags&DESC_F_NEXT)) {
+            *e=candidate;
+            q->out[head]=1;
+            q->last_avail++;
+            return 1;
+        }
+        i=next;
+    }
+    return broken_ring(v);
+}
+
+static int legacy_virtq_pop(HvVirtio *v, int qi, HvVirtqElem *e) {
     HvVirtq *q = &v->q[qi];
     uint16_t *avail = hv_phys_ptr(v->m, q->avail, 4 + 2u * q->size);
     if (!avail) return 0; /* not set up: nothing taken (-1 means an element was taken but is broken) */
@@ -225,9 +286,16 @@ int hv_virtq_pop(HvVirtio *v, int qi, HvVirtqElem *e) {
     return -1;
 }
 
+
+int hv_virtq_pop(HvVirtio *v,int qi,HvVirtqElem *e) {
+    if (!v || !e || qi < 0 || qi >= v->nq || qi >= HV_VIRTQ_MAX) return -1;
+    return v->strict_queues ? strict_virtq_pop(v,qi,e) : legacy_virtq_pop(v,qi,e);
+}
+
 void hv_virtq_push(HvVirtio *v, int qi, const HvVirtqElem *e, uint32_t written) {
+    if (!v || !e || qi < 0 || qi >= v->nq || qi >= HV_VIRTQ_MAX) return;
     HvVirtq *q = &v->q[qi];
-    if (e->head >= q->size || !q->out[e->head]) {
+    if (!q->size || q->size > HV_VIRTQ_MAX_SIZE || e->head >= q->size || !q->out[e->head]) {
         /* Not something the driver gave us (or given back already): pushing it
            would corrupt its free list. */
         static int said;
@@ -240,13 +308,14 @@ void hv_virtq_push(HvVirtio *v, int qi, const HvVirtqElem *e, uint32_t written) 
     uint8_t *used = hv_phys_ptr(v->m, q->used, 4 + 8u * q->size);
     if (!used) return;
     uint16_t idx;
-    memcpy(&idx, used + 2, 2);
+    if(v->strict_queues) idx=__atomic_load_n((uint16_t *)(used+2),__ATOMIC_RELAXED);
+    else memcpy(&idx,used+2,2);
     uint32_t id = e->head;
     memcpy(used + 4 + 8u * (idx % q->size), &id, 4);
     memcpy(used + 8 + 8u * (idx % q->size), &written, 4);
-    __atomic_thread_fence(__ATOMIC_RELEASE);
     idx++;
-    memcpy(used + 2, &idx, 2);
+    if(v->strict_queues) __atomic_store_n((uint16_t *)(used+2),idx,__ATOMIC_RELEASE);
+    else {__atomic_thread_fence(__ATOMIC_RELEASE);memcpy(used+2,&idx,2);}
 }
 
 static uint32_t copy(HvVirtio *v, const HvVirtqElem *e, int writable, uint32_t off, uint8_t *buf, uint32_t len) {
@@ -260,6 +329,7 @@ static uint32_t copy(HvVirtio *v, const HvVirtqElem *e, int writable, uint32_t o
         }
         uint32_t n = g->len - off;
         if (n > len - done) n = len - done;
+        if (g->addr > UINT64_MAX-off || g->addr+off > UINT64_MAX-n) break;
         uint8_t *p = hv_phys_ptr(v->m, g->addr + off, n);
         if (!p) break;
         if (writable) memcpy(p, buf + done, n);
@@ -279,8 +349,8 @@ uint32_t hv_virtq_write(HvVirtio *v, const HvVirtqElem *e, uint32_t off, const v
 }
 
 uint32_t hv_virtq_writable(const HvVirtqElem *e) {
-    uint32_t n = 0;
+    uint64_t n = 0;
     for (int s = 0; s < e->nseg; s++)
         if (e->seg[s].write) n += e->seg[s].len;
-    return n;
+    return n > UINT32_MAX ? UINT32_MAX : (uint32_t)n;
 }
