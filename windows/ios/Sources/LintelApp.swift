@@ -369,7 +369,7 @@ struct LintelSession: View {
         GeometryReader { geometry in
             let laptop = vm.isLaptopLayoutActive(for: geometry.size)
             VStack(spacing: 0) {
-                if !presentation.fullscreen || presentation.controlsVisible {
+                if !presentation.fullscreen {
                 HStack {
                     Button { dismiss() } label: { Image(systemName: "chevron.down").frame(width: 44, height: 44) }
                         .accessibilityLabel("Back to library; keep session running")
@@ -379,28 +379,7 @@ struct LintelSession: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Menu {
-                        Button(presentation.fullscreen ? "Exit fullscreen" : "Enter fullscreen", systemImage: presentation.fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
-                            presentation.setFullscreen(!presentation.fullscreen)
-                        }.disabled(!vm.isVMRunning)
-                        if presentation.fullscreen {
-                            Button(fillDisplay ? "Fit without stretching" : "Fill screen (stretch)", systemImage: "aspectratio") { fillDisplay.toggle() }
-                        }
-                        Button("Import files for Windows…", systemImage: "square.and.arrow.down") { sharePicker = true }.disabled(shareBusy)
-                        Button("Network driver & settings", systemImage: "gearshape") { showSettings = true }
-                        if presentation.displayConnected {
-                            Label("External display detected", systemImage: "tv")
-                        }
-                        Button("Switch layout", systemImage: "laptopcomputer") { vm.cyclePostureMode(viewportSize: geometry.size) }
-                        Button(vm.trackpadMode ? "Use direct touch" : "Use trackpad", systemImage: "hand.draw") { vm.trackpadMode.toggle() }
-                        Button(vm.systemKeyboardVisible ? "Hide iOS keyboard" : "Show iOS keyboard", systemImage: "keyboard") { toggleNativeKeyboard() }.disabled(!vm.isVMRunning)
-                        Button(showWindowsKeyboard ? "Hide Windows keyboard" : "Show Windows keyboard", systemImage: "keyboard") { toggleWindowsKeyboard() }.disabled(!vm.isVMRunning)
-                        Button("Windows key") { WinIOSBridge.shared.sendWindowsKey() }.disabled(!vm.isVMRunning)
-                        Button("Ctrl–Alt–Delete") { WinIOSBridge.shared.sendCtrlAltDel() }.disabled(!vm.isVMRunning)
-                        Button("Request shutdown", systemImage: "power") { WinIOSBridge.shared.pressPowerButton() }.disabled(!vm.isVMRunning)
-                        Button("Force stop…", role: .destructive) { confirmStop = true }.disabled(!vm.isVMRunning)
-                    } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
-                        .accessibilityLabel("Session controls")
+                    controlsMenu(viewportSize: geometry.size)
                 }.padding(.horizontal, 12).lintelGlass(radius: 16)
                 }
 
@@ -411,6 +390,9 @@ struct LintelSession: View {
                                      onThreeFingerTap: { presentation.toggleControls() },
                                      onTextInput: { keyboard.type($0) },
                                      onDeleteInput: { keyboard.key(0x2a) })
+                    if vm.isVMRunning && presentation.fullscreen && presentation.controlsVisible {
+                        fullscreenControls(viewportSize: geometry.size, insets: geometry.safeAreaInsets)
+                    }
                     if vm.isVMRunning && presentation.fullscreen && !presentation.controlsVisible {
                         VStack {
                             HStack {
@@ -471,7 +453,7 @@ struct LintelSession: View {
                     } else if laptop && geometry.size.width >= 600 && !presentation.fullscreen {
                         LaptopDeckView(vm: vm).frame(height: min(360, geometry.size.height * 0.44))
                     }
-                    if !presentation.fullscreen || presentation.controlsVisible {
+                    if !presentation.fullscreen {
                     ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         Button("Esc") { keyboard.key(0x29) }.frame(minWidth: 38, minHeight: 44)
@@ -496,7 +478,7 @@ struct LintelSession: View {
             }
             .onChange(of: geometry.size) { _, size in WinIOSBridge.shared.updateScreenSize(size, scale: UIScreen.main.scale) }
         }
-        .ignoresSafeArea(presentation.fullscreen && !presentation.controlsVisible ? .container : [], edges: .all)
+        .ignoresSafeArea(presentation.fullscreen ? .container : [], edges: .all)
         .statusBarHidden(presentation.fullscreen)
         .preferredColorScheme(.dark)
         .onDisappear { keyboard.reset(); PointerController.shared.reset(); vm.systemKeyboardVisible = false }
@@ -547,6 +529,74 @@ struct LintelSession: View {
             }
         }
     }
+    private func controlsMenu(viewportSize: CGSize) -> some View {
+Menu {
+                        Button(presentation.fullscreen ? "Exit fullscreen" : "Enter fullscreen", systemImage: presentation.fullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+                            presentation.setFullscreen(!presentation.fullscreen)
+                        }.disabled(!vm.isVMRunning)
+                        if presentation.fullscreen {
+                            Button(fillDisplay ? "Show whole desktop (Fit)" : "Fill screen (crops edges)", systemImage: "aspectratio") { fillDisplay.toggle() }
+                        }
+                        Button("Import files for Windows…", systemImage: "square.and.arrow.down") { sharePicker = true }.disabled(shareBusy)
+                        Button("Network driver & settings", systemImage: "gearshape") { showSettings = true }
+                        if presentation.displayConnected {
+                            Label("External display detected", systemImage: "tv")
+                        }
+                        Button("Switch layout", systemImage: "laptopcomputer") { vm.cyclePostureMode(viewportSize: viewportSize) }
+                        Button(vm.trackpadMode ? "Use direct touch" : "Use trackpad", systemImage: "hand.draw") { vm.trackpadMode.toggle() }
+                        Button(vm.systemKeyboardVisible ? "Hide iOS keyboard" : "Show iOS keyboard", systemImage: "keyboard") { toggleNativeKeyboard() }.disabled(!vm.isVMRunning)
+                        Button(showWindowsKeyboard ? "Hide Windows keyboard" : "Show Windows keyboard", systemImage: "keyboard") { toggleWindowsKeyboard() }.disabled(!vm.isVMRunning)
+                        Button("Windows key") { WinIOSBridge.shared.sendWindowsKey() }.disabled(!vm.isVMRunning)
+                        Button("Ctrl–Alt–Delete") { WinIOSBridge.shared.sendCtrlAltDel() }.disabled(!vm.isVMRunning)
+                        Button("Request shutdown", systemImage: "power") { WinIOSBridge.shared.pressPowerButton() }.disabled(!vm.isVMRunning)
+                        Button("Force stop…", role: .destructive) { confirmStop = true }.disabled(!vm.isVMRunning)
+                    } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }
+                        .accessibilityLabel("Session controls")
+    }
+
+    // Controls float over the guest instead of resizing its display in fullscreen.
+    private func fullscreenControls(viewportSize: CGSize, insets: EdgeInsets) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.down").frame(width: 44, height: 44)
+                }.accessibilityLabel("Back to library; keep session running")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Windows 11").font(.headline)
+                    Text(fillDisplay ? "Fill · edges cropped" : "Fit · full desktop")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Button { presentation.setFullscreen(false) } label: {
+                    Image(systemName: "arrow.down.right.and.arrow.up.left").frame(width: 44, height: 44)
+                }.accessibilityLabel("Exit fullscreen")
+                controlsMenu(viewportSize: viewportSize)
+            }
+            .padding(.horizontal, 8).lintelGlass(radius: 24)
+            Spacer(minLength: 0)
+            if !showWindowsKeyboard && !vm.systemKeyboardVisible {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 16) {
+                        Button("Esc") { keyboard.key(0x29) }
+                        Button { WinIOSBridge.shared.sendWindowsKey() } label: { Label("Windows", systemImage: "square.grid.2x2") }
+                        Button { toggleNativeKeyboard() } label: { Label("Type", systemImage: "keyboard") }
+                        Button { toggleWindowsKeyboard() } label: { Label("Keys", systemImage: "keyboard") }
+                        Button { vm.trackpadMode.toggle() } label: { Label(vm.trackpadMode ? "Trackpad" : "Touch", systemImage: "hand.draw") }
+                        Button { fillDisplay.toggle() } label: { Label(fillDisplay ? "Fit" : "Fill", systemImage: "aspectratio") }
+                            .accessibilityHint(fillDisplay ? "Show the entire Windows desktop with borders." : "Fill the screen without stretching; some edges are cropped.")
+                        Button { presentation.toggleControls() } label: { Label("Hide", systemImage: "eye.slash") }
+                    }.font(.subheadline.weight(.medium))
+                        .buttonStyle(.plain)
+                        .frame(minHeight: 48).padding(.horizontal, 16)
+                }.lintelGlass(radius: 24)
+            }
+        }
+        .padding(.leading, max(12, insets.leading))
+        .padding(.trailing, max(12, insets.trailing))
+        .padding(.top, max(12, insets.top))
+        .padding(.bottom, max(12, insets.bottom))
+    }
+
     private func refreshExternalDisplay() {
         let connected = UIScreen.screens.contains { $0 != UIScreen.main }
         presentation.externalDisplayChanged(connected, running: vm.isVMRunning)

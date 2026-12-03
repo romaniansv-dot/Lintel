@@ -27,6 +27,10 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Iwindows/ios/Sources/Native windows/tests/test_ram_plan.c -o /tmp/test-ram-plan
           /tmp/test-ram-plan
+      - name: Test framebuffer geometry
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Iwindows/devices windows/tests/test_fb_geometry.c -lm -o /tmp/test-fb-geometry
+          /tmp/test-fb-geometry
       - name: Test input refresh and CPU identity
         run: |
           set -euo pipefail
@@ -91,6 +95,8 @@ jobs:
           "$RUNNER_TEMP/keyboard-tests"
           xcrun swiftc -swift-version 5 -parse-as-library windows/ios/Sources/SessionPresentation.swift windows/tests/SessionPresentationTests.swift -o "$RUNNER_TEMP/presentation-tests"
           "$RUNNER_TEMP/presentation-tests"
+          xcrun swiftc -swift-version 5 -parse-as-library windows/ios/Sources/DisplayGeometry.swift windows/tests/DisplayGeometryTests.swift -o "$RUNNER_TEMP/display-tests"
+          "$RUNNER_TEMP/display-tests"
           xcrun swiftc -swift-version 5 -parse-as-library windows/ios/Sources/ISOFileWork.swift windows/tests/ISOFileTests.swift -o "$RUNNER_TEMP/iso-tests"
           "$RUNNER_TEMP/iso-tests"
       - name: Verify Xcode generation

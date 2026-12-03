@@ -113,26 +113,11 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
     }
 
     private func normalizedPoint(for pt: CGPoint) -> (Double, Double) {
-        let bw = max(1.0, bounds.width)
-        let bh = max(1.0, bounds.height)
-        let fbW = Double(WinIOSBridge.shared.framebufferWidth)
-        let fbH = Double(WinIOSBridge.shared.framebufferHeight)
-
-        var rect = bounds
-        if !fillScreen && fbW > 0 && fbH > 0 {
-            let viewAspect = Double(bw / bh)
-            let fbAspect = fbW / fbH
-            if viewAspect > fbAspect {
-                let fittedW = CGFloat(Double(bh) * fbAspect)
-                rect = CGRect(x: (bw - fittedW) * 0.5, y: 0, width: fittedW, height: bh)
-            } else {
-                let fittedH = CGFloat(Double(bw) / fbAspect)
-                rect = CGRect(x: 0, y: (bh - fittedH) * 0.5, width: bw, height: fittedH)
-            }
-        }
-        let nx = min(1.0, max(0.0, Double((pt.x - rect.minX) / max(1.0, rect.width))))
-        let ny = min(1.0, max(0.0, Double((pt.y - rect.minY) / max(1.0, rect.height))))
-        return (nx, ny)
+        let image = CGSize(width: CGFloat(WinIOSBridge.shared.framebufferWidth),
+                           height: CGFloat(WinIOSBridge.shared.framebufferHeight))
+        let rect = DisplayGeometry.imageRect(in: bounds, image: image, fill: fillScreen)
+        let point = DisplayGeometry.normalizedPoint(pt, in: rect)
+        return (Double(point.x), Double(point.y))
     }
 
     @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {

@@ -13,6 +13,7 @@
 #include "fb_display.h"
 #include "fb_frame_hash.h"
 #include "fb_input_refresh.h"
+#include "fb_geometry.h"
 
 static _Atomic unsigned input_refresh_ticks;
 void hv_fb_metal_input_activity(void) { hv_fb_input_refresh_note(&input_refresh_ticks); }
@@ -176,13 +177,8 @@ static NSString *const kFbShaderSource =
             return;
         }
 
-        float dstAspect = (float)(dsize.width / dsize.height);
-        float srcAspect = (float)w / (float)h;
-        float scale[2] = {1.0f, 1.0f};
-        if (!fill) {
-            if (dstAspect > srcAspect) scale[0] = srcAspect / dstAspect;
-            else scale[1] = dstAspect / srcAspect;
-        }
+        float scale[2];
+        hv_fb_vertex_scale(dsize.width, dsize.height, w, h, fill, scale);
 
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture = drawable.texture;
