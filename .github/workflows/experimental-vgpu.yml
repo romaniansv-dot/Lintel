@@ -11,6 +11,9 @@ on:
       - 'windows/experimental/**'
       - 'windows/devices/virtio.*'
       - '.github/workflows/experimental-vgpu.yml'
+concurrency:
+  group: experimental-vgpu-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -23,7 +26,8 @@ jobs:
           CFLAGS: -fsanitize=undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
         run: sh windows/experimental/vgpu/run_tests.sh
   ios-native-compile:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Compile transport with real ARM64 iPhone SDK and engine headers
