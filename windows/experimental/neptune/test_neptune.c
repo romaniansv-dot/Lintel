@@ -13,7 +13,8 @@ static int create(uint32_t id,uint32_t flags,uint32_t len,const char *name) {
 static void destroy(uint32_t id) { assert(id);destroys++; }
 static int submit(void *p,int id,int words) {assert(((uintptr_t)p&7)==0 && id==10 && words==2);assert(((unsigned char *)p)[0]==1);submits++;return 0;}
 int main(void) {
-    LintelNeptuneApi api={cap,fill,create,destroy,submit};LintelNeptune n={0};unsigned char out[32], data[9]={0,1,2,3,4,5,6,7,8};
+    LintelNeptuneApi api={.get_cap_set=cap,.fill_caps=fill,
+        .context_create_with_flags=create,.context_destroy=destroy,.submit_cmd=submit};LintelNeptune n={0};unsigned char out[32], data[9]={0,1,2,3,4,5,6,7,8};
     capsize=0;assert(lintel_neptune_open(&n,&api) && !n.ready);
     capsize=LINTEL_NEPTUNE_MAX_CAP_BYTES+1;assert(lintel_neptune_open(&n,&api));
     capsize=16;assert(!lintel_neptune_open(&n,&api));

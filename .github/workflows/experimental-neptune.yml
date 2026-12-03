@@ -1,7 +1,9 @@
 name: Experimental Neptune bridge tests
 on:
   push:
-    branches: [experimental/neptune-acceleration]
+    branches: [experimental/neptune-acceleration, graphics/neptune-fence-validation]
+    paths: ['windows/experimental/neptune/**', '.github/workflows/experimental-neptune.yml']
+  pull_request:
     paths: ['windows/experimental/neptune/**', '.github/workflows/experimental-neptune.yml']
   workflow_dispatch:
 permissions:
@@ -24,6 +26,30 @@ jobs:
           cd windows/experimental/neptune
           cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined neptune_bridge.c test_neptune.c -o test_neptune
           ./test_neptune
+          cc -std=c11 -Wall -Wextra -Werror -fsanitize=undefined neptune_bridge.c test_fences.c -o test_fences
+          ./test_fences
           mkdir -p "$RUNNER_TEMP/virgl-headers"
           printf '#pragma once\n' > "$RUNNER_TEMP/virgl-headers/virgl-version.h"
           cc -std=c11 -Wall -Wextra -Werror -I../../../upstream-virgl/src -I"$RUNNER_TEMP/virgl-headers" -c virgl_bind.c -o virgl_bind.o
+
+  windows-guest-probe-build:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        arch: [amd64, amd64_arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch }}
+      - name: Compile hardware-only Direct3D 11 guest probe
+        shell: cmd
+        run: >-
+          cl /nologo /W4 /WX /EHsc /std:c++17
+          windows\experimental\neptune\d3d11_probe.cpp
+          /Fe:d3d11-probe.exe /link d3d11.lib dxgi.lib d3dcompiler.lib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: d3d11-guest-probe-${{ matrix.arch }}
+          path: d3d11-probe.exe
+          if-no-files-found: error
