@@ -58,3 +58,11 @@ GitHub Actions additionally runs UBSan and compiles the new sources for ARM64 iP
 6. Signed device build, Windows guest draw/readback and physical host GPU validation.
 
 Do not merge this as a completed GPU feature or label the app “Windows 3D accelerated.”
+
+## Shared-memory aperture primitive
+
+`aperture.c` provides a bounded, non-owning mapping registry for a future guest-visible GPU host-memory window. It validates page-aligned offsets, rounded reservation overlap, exact blob byte bounds, source mapping sizes, host/guest address overflow, slot exhaustion and generation exhaustion. Generation-checked removal prevents stale cleanup from removing a newer mapping of the same resource ID. Reset preserves the monotonic generation counter.
+
+Scalar little-endian reads/writes support widths 1/2/4/8. Aligned shared command-ring words use host acquire/release atomics; unaligned accesses are bytewise, not word-atomic. Unmapped space, page padding and accesses crossing a blob's actual byte extent cannot expose adjacent host data. The owning device lock must serialize map changes and MMIO accesses, and the aperture entry must be removed before the renderer unmaps/frees its host pointer. This primitive does not take ownership or make an untrusted host pointer safe by itself.
+
+There are 22 additional mapping/access regression cases, including 100000 producer/renderer-reader publication checks. These exercise CPU shared-memory ordering, **not GPU completion or Windows rendering**. The primitive is compiled/tested but does not yet register a PCI shared-memory BAR or advertise RESOURCE_BLOB; the separately developed blob-resource manager must be integrated with it first.

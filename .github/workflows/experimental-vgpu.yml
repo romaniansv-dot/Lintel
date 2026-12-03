@@ -44,6 +44,7 @@ jobs:
             windows/experimental/neptune/neptune_bridge.c
             windows/experimental/vgpu/neptune_control.c
             windows/experimental/vgpu/vgpu.c
+            windows/experimental/vgpu/aperture.c
           )
           for source in "${files[@]}"; do
             "$cc" -arch arm64 -isysroot "$sdk" -miphoneos-version-min=17.0 \

@@ -27,3 +27,8 @@ $cc -std=c11 -Wall -Wextra -Werror ${CFLAGS:-} \
   windows/experimental/gpu2d/gpu2d.c windows/experimental/gpu2d/control.c \
   windows/experimental/gpu2d/test_control.c -o "$build/control"
 "$build/control"
+
+$cc -std=c11 -Wall -Wextra -Werror -pthread ${CFLAGS:-} -Iwindows/experimental/vgpu \
+  windows/experimental/vgpu/aperture.c windows/experimental/vgpu/tests/test_aperture.c \
+  -o "$build/aperture"
+"$build/aperture"
