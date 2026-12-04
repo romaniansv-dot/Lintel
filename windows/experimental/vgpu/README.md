@@ -20,6 +20,16 @@ The protocol-bring-up binding `lintel_vgpu_bind_neptune_for_bringup` connects th
 
 Binding requires a ready, exclusively owned Neptune bridge with no live contexts or pending callbacks, and must happen before queue enable/driver startup. The renderer must outlive the GPU. All backend entry points and callback forwarding must run on the same serialized device event loop. GPU PCI accesses and polling share the frontend lock; callbacks must not re-enter the GPU. Never invoke bridge callbacks directly from an unrelated GPU worker thread; enqueue them onto the owner loop.
 
+An additional `lintel_vgpu_bind_device_for_bringup` connects the unified blob
+controller to the same queues, exclusively: it rejects 2D/cursor use rather than
+sharing resource IDs unsafely. A failure-aware transport reset preserves queue
+and resource ownership when host quiescence fails and allows retry. Native fence
+callbacks must be queued to the serialized owner loop. A successful guest reset,
+stopped callbacks/PCI access and explicit unbind are mandatory before controller
+close or frontend destruction. It is still an experimental test path, not a
+working guest display or acceleration switch; no real quiescence provider is
+implemented by the binding. See `DEVICE_CONTROL.md` for the host contract.
+
 **This bring-up binding intentionally does not change feature bits or advertised capset count.** It exists for protocol development and the integration harness, not as a Windows-driver enable switch. Normal creation exposes only `VIRTIO_F_VERSION_1`, one scanout, zero capsets, and no VIRGL/CONTEXT_INIT/RESOURCE_BLOB feature. Standard drivers will not select a 3D path. Unsupported blob/resource commands return errors rather than pretending to succeed.
 
 A successful renderer timeline is still not hardware proof: Neptune CPU timelines, including ring zero, may retire without GPU execution. The hardware-only Windows Direct3D probe from the preceding branch must eventually be run inside the actual VM and correlated with a host Metal GPU capture.
@@ -42,7 +52,7 @@ The suite compiles the actual shared VirtIO parser, GPU resource/control impleme
 
 Current local results:
 
-- 41 transport integration cases: scatter/gather, transfer/scanout/cursor, response safety, aggregate memory budget, ring wraparound, bounded drain, malformed rings, reset cleanup, actual queued Neptune submissions, deferred replies, retained-descriptor ownership, inline retirement, stale callbacks, outstanding-head reuse, and queue remap rejection.
+- 49 transport integration cases: scatter/gather, transfer/scanout/cursor, response safety, aggregate memory budget, ring wraparound, bounded drain, malformed rings, reset cleanup, actual queued Neptune submissions, deferred replies, retained-descriptor ownership, inline retirement, stale callbacks, outstanding-head reuse, and queue remap rejection.
 - 25 Neptune packet/deferred-response cases: capsets, context validation, command lengths/flags, ticket uniqueness, backpressure, cancellation, poisoned contexts, stale callbacks, and accepted-but-unfenced failure handling.
 - Existing 2D resource and control regression executables.
 

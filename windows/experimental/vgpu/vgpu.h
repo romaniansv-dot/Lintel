@@ -3,6 +3,7 @@
 #define LINTEL_EXPERIMENTAL_VGPU_H
 #include "virtio.h"
 #include "../neptune/neptune_bridge.h"
+#include "device_control.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -27,7 +28,22 @@ LintelVGpu *lintel_vgpu_create(HvMachine *machine, HvPcie *bus,
  * as an accelerated adapter. The renderer must outlive this device and its
  * callback forwarding must share the serialized VM device event loop. */
 int lintel_vgpu_bind_neptune_for_bringup(LintelVGpu *,LintelNeptune *);
-/* Stop all device callbacks and detach from the PCI bus before destruction. */
+/* Experimental exclusive blob-only controller binding. No 2D/scanout or 3D
+ * feature advertisement. Controller must be fresh, empty, exclusively owned,
+ * and all renderer callbacks must be forwarded on the serialized owner loop;
+ * do not call the controller directly while attached. It and its providers must
+ * outlive the GPU. The host MUST supply real CPU/GPU quiescence; mocks are only
+ * for tests. Bind before device startup. Never mix with the legacy 3D binding. */
+int lintel_vgpu_bind_device_for_bringup(LintelVGpu *,LintelDeviceControl *);
+/* Call on the owner loop, NOT inline/reentrantly from a renderer callback;
+ * queue native callbacks to that loop. */
+int lintel_vgpu_signal_device_fence(LintelVGpu *,uint32_t,uint32_t,uint64_t);
+/* After guest reset succeeds (status zero, all queues disabled), and after
+ * stopping callback/poll/PCI access, unbind before closing the controller or
+ * destroying this frontend. A failed reset must retain all objects for retry. */
+int lintel_vgpu_unbind_device(LintelVGpu *);
+/* Stop all device callbacks and detach from the PCI bus before destruction.
+ * An attached controller prevents destruction; unbind it first. */
 void lintel_vgpu_destroy(LintelVGpu *gpu);
 HvVirtio *lintel_vgpu_transport(LintelVGpu *gpu);
 /* Bounded drain: call from the VM device event loop as well as queue notify,

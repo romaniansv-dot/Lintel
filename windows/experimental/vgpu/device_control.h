@@ -26,6 +26,8 @@ int lintel_device_open(LintelDeviceControl **out,const LintelNeptuneApi *,
  * a/q MUST NOT overlap. Return conventions match neptune_control_execute. */
 size_t lintel_device_execute(LintelDeviceControl *,uint64_t ticket,
                              const uint8_t *q,size_t length,uint8_t *a,size_t capacity);
+/* Once blocked, the frontend must report DEVICE_NEEDS_RESET and stop I/O. */
+int lintel_device_is_blocked(const LintelDeviceControl *);
 int lintel_device_take_response(LintelDeviceControl *,uint64_t *,uint8_t a[24]);
 int lintel_device_signal_fence(LintelDeviceControl *,uint32_t,uint32_t,uint64_t);
 /* Stops submissions before quiesce. On ANY cleanup/quiesce failure enters a

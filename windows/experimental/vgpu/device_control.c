@@ -148,6 +148,7 @@ size_t lintel_device_execute(LintelDeviceControl *c,uint64_t ticket,const uint8_
     }
     reply(a,q,e?0x1200:0x1100);return 24;
 }
+int lintel_device_is_blocked(const LintelDeviceControl *c) {return c && c->blocked;}
 int lintel_device_take_response(LintelDeviceControl *c,uint64_t *ticket,uint8_t a[24]) {
     return c && !c->blocked?lintel_npt_control_take_response(&c->decoder,ticket,a):0;
 }

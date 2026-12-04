@@ -41,6 +41,8 @@ typedef struct HvVirtio {
     /* Opt-in strict descriptor validation for async backends. Existing
      * network/storage/input devices retain their established pop behavior. */
     uint8_t strict_queues;
+    /* A failed prepare_reset quarantines queues until a later reset succeeds. */
+    uint8_t reset_blocked;
     uint16_t qsel, nq;
     HvVirtq q[HV_VIRTQ_MAX];
     uint8_t config[256];
@@ -49,6 +51,12 @@ typedef struct HvVirtio {
     /* Called before a guest status=0 reset clears the queue state. Device
      * backends cancel outstanding work and discard stale completions here. */
     void (*reset)(struct HvVirtio *v);
+    /* Optional fallible prerequisite, invoked before reset and queue clearing.
+     * Nonzero retains all queue ownership and blocks I/O until status=0 is
+     * retried successfully. Must stop submissions before returning failure,
+     * be retryable and run under the device owner lock; it must not re-enter.
+     * This is not GPU quiescence by itself. Teardown must still be coordinated. */
+    int (*prepare_reset)(struct HvVirtio *v);
     void (*config_write)(struct HvVirtio *v, uint32_t off, uint64_t val, unsigned size);
     void *dev;
 } HvVirtio;
@@ -61,6 +69,8 @@ void hv_virtio_init(HvVirtio *v, HvMachine *m, int device_id, uint32_t class_cod
 int hv_virtq_pop(HvVirtio *v, int q, HvVirtqElem *e);
 void hv_virtq_push(HvVirtio *v, int q, const HvVirtqElem *e, uint32_t written);
 void hv_virtio_interrupt(HvVirtio *v);
+/* A backend has entered an unrecoverable state: request a guest reset. */
+void hv_virtio_needs_reset(HvVirtio *v);
 
 /* Copy between an element's buffers and host memory, skipping `off` bytes of
    the readable (to) or writable (from) segments. Return bytes copied. */

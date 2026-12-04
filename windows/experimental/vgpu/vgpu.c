@@ -22,6 +22,7 @@ struct LintelVGpu {
     uint8_t response[RESPONSE_LIMIT];
     uint32_t preferred_width, preferred_height;
     LintelNptControl neptune;
+    LintelDeviceControl *device;
     uint64_t next_ticket;
     struct {
         int active;
@@ -68,6 +69,10 @@ static void publish_cursor(LintelVGpu *g) {
     const uint8_t *pixels=r && r->width==64 && r->height==64 ? r->pixels : NULL;
     g->output.cursor(g->output.opaque,pixels,g->cursor_x,g->cursor_y,g->hot_x,g->hot_y);
 }
+static int prepare_device_reset(HvVirtio *v) {
+    LintelVGpu *g=v->dev;
+    return g->device ? lintel_device_reset(g->device) : 0;
+}
 static void reset(HvVirtio *v) {
     LintelVGpu *g=v->dev;
     lintel_npt_control_reset(&g->neptune);
@@ -103,10 +108,10 @@ static uint32_t execute_control(LintelVGpu *g,const HvVirtqElem *e,uint32_t size
     HvVirtio *v=&g->virtio;
     if(size<24 || capacity<24 || hv_virtq_read(v,e,0,g->request,size)!=size) return 0;
     uint32_t command=rd32(g->request),flags=rd32(g->request+4);
-    if(size>REQUEST_2D_LIMIT && !(g->neptune.renderer && command==0x207)) return 0;
+    if(size>REQUEST_2D_LIMIT && !g->device && !(g->neptune.renderer && command==0x207)) return 0;
     bool route3d=command==0x108 || command==0x109 || command==0x10c || command==0x10d ||
                  (command>=0x200 && command<=0x209);
-    if(g->neptune.renderer && route3d) {
+    if(g->device || (g->neptune.renderer && route3d)) {
         if(g->next_ticket==UINT64_MAX) return 0;
         uint64_t ticket=++g->next_ticket;
         int held=-1;
@@ -118,8 +123,11 @@ static uint32_t execute_control(LintelVGpu *g,const HvVirtqElem *e,uint32_t size
             }
             g->held[held].active=1;g->held[held].ticket=ticket;g->held[held].element=*e;
         }
-        size_t written=lintel_npt_control_execute(&g->neptune,ticket,g->request,size,g->response,
-                                                  capacity<RESPONSE_LIMIT?capacity:RESPONSE_LIMIT);
+        size_t written=g->device
+          ? lintel_device_execute(g->device,ticket,g->request,size,g->response,
+                                  capacity<RESPONSE_LIMIT?capacity:RESPONSE_LIMIT)
+          : lintel_npt_control_execute(&g->neptune,ticket,g->request,size,g->response,
+                                       capacity<RESPONSE_LIMIT?capacity:RESPONSE_LIMIT);
         if(written==LINTEL_NPT_DEFERRED) return DEFERRED_WRITE;
         if(held>=0) g->held[held].active=0;
         return written ? hv_virtq_write(v,e,0,g->response,(uint32_t)written) : 0;
@@ -174,19 +182,25 @@ static void drain(LintelVGpu *g,int queue) {
         uint32_t in=0,out=0,written=0;
         if(validate(g,&e,&in,&out)) {
             if(queue==0) written=execute_control(g,&e,in,out);
-            else if(out==0) execute_cursor(g,&e,in);
+            else if(out==0 && !g->device) execute_cursor(g,&e,in);
         }
         if(written!=DEFERRED_WRITE) {hv_virtq_push(v,queue,&e,written);any=true;}
+        /* Publish this error response before marking the queue unavailable. */
+        if(g->device && lintel_device_is_blocked(g->device)) {
+            hv_virtio_needs_reset(v);break;
+        }
     }
     if(any) hv_virtio_interrupt(v);
 }
 static void retire(LintelVGpu *g) {
-    if(!g->neptune.renderer) return;
+    if(!g->device && !g->neptune.renderer) return;
     HvVirtio *v=&g->virtio;
     if(v->status&0xc0) return;
     uint64_t ticket;uint8_t header[24];bool any=false;
     for(unsigned budget=0;budget<LINTEL_NEPTUNE_MAX_PENDING;budget++) {
-        if(!lintel_npt_control_take_response(&g->neptune,&ticket,header)) break;
+        int ready=g->device ? lintel_device_take_response(g->device,&ticket,header)
+                            : lintel_npt_control_take_response(&g->neptune,&ticket,header);
+        if(!ready) break;
         for(unsigned i=0;i<LINTEL_NEPTUNE_MAX_PENDING;i++) if(g->held[i].active && g->held[i].ticket==ticket) {
             uint32_t written=hv_virtq_write(v,&g->held[i].element,0,header,24);
             hv_virtq_push(v,0,&g->held[i].element,written);
@@ -228,7 +242,7 @@ void lintel_vgpu_poll(LintelVGpu *g) {
     pthread_mutex_lock(&g->mutex);retire(g);drain(g,0);drain(g,1);retire(g);pthread_mutex_unlock(&g->mutex);
 }
 void lintel_vgpu_destroy(LintelVGpu *g) {
-    if(!g) return;
+    if(!g || g->device) return; /* attached controller must be reset and unbound first */
     lintel_npt_control_reset(&g->neptune);
     gpu2d_control_destroy(&g->control);pthread_mutex_destroy(&g->mutex);free(g);
 }
@@ -236,7 +250,7 @@ void lintel_vgpu_destroy(LintelVGpu *g) {
 int lintel_vgpu_bind_neptune_for_bringup(LintelVGpu *g,LintelNeptune *renderer) {
     if(!g || !renderer || !renderer->ready) return -1;
     pthread_mutex_lock(&g->mutex);
-    if(g->virtio.status || g->virtio.q[0].enabled || g->virtio.q[1].enabled || g->neptune.renderer) {
+    if(g->virtio.status || g->virtio.q[0].enabled || g->virtio.q[1].enabled || g->neptune.renderer || g->device) {
         pthread_mutex_unlock(&g->mutex);return -1;
     }
     for(unsigned i=0;i<LINTEL_NEPTUNE_MAX_CONTEXTS;i++) if(renderer->contexts[i]) {
@@ -246,5 +260,32 @@ int lintel_vgpu_bind_neptune_for_bringup(LintelVGpu *g,LintelNeptune *renderer) 
         pthread_mutex_unlock(&g->mutex);return -1;
     }
     lintel_npt_control_init(&g->neptune,renderer);
+    pthread_mutex_unlock(&g->mutex);return 0;
+}
+
+int lintel_vgpu_bind_device_for_bringup(LintelVGpu *g,LintelDeviceControl *device) {
+    if(!g || !device) return -1;
+    pthread_mutex_lock(&g->mutex);
+    if(g->virtio.status || g->virtio.q[0].enabled || g->virtio.q[1].enabled ||
+       g->virtio.reset_blocked || g->virtio.prepare_reset || g->neptune.renderer || g->device) {
+        pthread_mutex_unlock(&g->mutex);return -1;
+    }
+    g->device=device;g->virtio.prepare_reset=prepare_device_reset;
+    pthread_mutex_unlock(&g->mutex);return 0;
+}
+int lintel_vgpu_signal_device_fence(LintelVGpu *g,uint32_t ctx,uint32_t ring,uint64_t cookie) {
+    if(!g) return 0;
+    pthread_mutex_lock(&g->mutex);
+    int result=g->device ? lintel_device_signal_fence(g->device,ctx,ring,cookie) : 0;
+    pthread_mutex_unlock(&g->mutex);return result;
+}
+int lintel_vgpu_unbind_device(LintelVGpu *g) {
+    if(!g) return -1;
+    pthread_mutex_lock(&g->mutex);
+    if(!g->device || g->virtio.reset_blocked || g->virtio.status ||
+       g->virtio.q[0].enabled || g->virtio.q[1].enabled) {
+        pthread_mutex_unlock(&g->mutex);return -1;
+    }
+    g->device=NULL;g->virtio.prepare_reset=NULL;
     pthread_mutex_unlock(&g->mutex);return 0;
 }

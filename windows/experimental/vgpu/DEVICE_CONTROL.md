@@ -3,7 +3,8 @@
 Prerequisite only; no production registration, PCI BAR, advertised feature bits,
 Windows driver, hardware draw or performance claim. `device_control.c` composes
 actual `NbStore`, `LintelNeptune`, `LintelNptControl` and caller-provided memory
-callbacks. It is intentionally NOT bound to the existing VirtIO transport.
+callbacks. An opt-in experimental transport binding now connects this controller to the
+VirtIO queue frontend, without enabling production or advertising capabilities.
 
 ## Ownership and host contracts
 
@@ -57,11 +58,21 @@ and decoder request serials are not recycled across reset. After successful
 close, the host must never forward another callback to the freed object; use
 real native quiescence and callback deregistration/lifetime synchronization.
 
-The existing VirtIO reset callback returns void and cannot preserve/report these
-failures. DO NOT install controller cleanup there or bind this adapter through
-`lintel_vgpu_bind_neptune_for_bringup`. A failure-aware transport lifecycle and
-real backend quiescence are prerequisites to that integration. Existing transport
-and accepted-only decoder tests continue to test their original independent path.
+The optional `prepare_reset` transport hook runs this controller's fallible reset
+before the legacy void reset callback and queue clearing. On failure it preserves
+queue ownership, asserts DEVICE_NEEDS_RESET, quarantines I/O and accepts only a
+reset retry. A failed operation that blocks the controller also raises
+DEVICE_NEEDS_RESET after publishing its error reply. On success the normal
+frontend reset discards the held tickets before
+the transport clears queue state. Bind with `lintel_vgpu_bind_device_for_bringup`,
+not `lintel_vgpu_bind_neptune_for_bringup`; they are mutually exclusive. This
+binding is still blob-only, uses the host-supplied quiescence callback, rejects
+2D commands and has no scanout, capability advertisement or production device.
+The frontend and all providers must survive failures, and after stopping PCI,
+polling and callbacks, a successful guest reset and explicit unbind are required
+before controller close and frontend destruction. Queue native fence callbacks
+onto the owner loop; do not re-enter from a backend callback. VM teardown and
+real backend quiescence remain unsolved.
 
 ## Bounded wire dispatcher
 
@@ -118,7 +129,7 @@ runs store sanitizers. CI also compiles the new controller for ARM64 iPhone SDK
 on macos-26-intel; compile success is not runtime/hardware evidence.
 
 Remaining: actual backend CPU+GPU quiescence, host stable writable-RAM pinning,
-failure-aware transport reset/close and callback lifetime wiring, shared 2D/blob
+VM close and native callback lifetime wiring, shared 2D/blob
 namespace if mixed rendering is needed, native GPU-visible resource integration,
 production board/BAR/feature negotiation, Windows ARM64 guest driver and an
 actual guest draw/capture on hardware. No iPhone hardware was available.

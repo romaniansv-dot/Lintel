@@ -11,7 +11,8 @@ $cc -std=c11 -Wall -Wextra -Werror -pthread ${CFLAGS:-} \
   -include windows/experimental/vgpu/tests/test_engine.h \
   -Iwindows/core -Iwindows/devices -Iwindows/experimental/vgpu \
   windows/devices/virtio.c windows/experimental/neptune/neptune_bridge.c \
-  windows/experimental/vgpu/neptune_control.c \
+  windows/experimental/vgpu/neptune_control.c windows/experimental/vgpu/device_control.c \
+  windows/experimental/neptune/blob_resources.c \
   windows/experimental/gpu2d/gpu2d.c windows/experimental/gpu2d/control.c \
   windows/experimental/vgpu/vgpu.c windows/experimental/vgpu/tests/test_transport.c \
   -o "$build/transport"
