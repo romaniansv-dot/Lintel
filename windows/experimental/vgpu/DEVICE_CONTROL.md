@@ -130,7 +130,9 @@ for the transport/controller suites; `SANITIZE=1 .../test_blob_resources.sh`
 runs store sanitizers. CI also compiles the new controller for ARM64 iPhone SDK
 on macos-26-intel; compile success is not runtime/hardware evidence.
 
-Remaining: actual backend CPU+GPU quiescence, production wiring of the existing
+Remaining: an architectural exclusive-monitor strategy for guest/renderer shared
+memory (the current value-based STXR approximation misses ABA writes), actual
+backend CPU+GPU quiescence, production wiring of the existing
 stable writable-RAM owner, VM close and native callback lifetime wiring, shared 2D/blob
 namespace if mixed rendering is needed, native GPU-visible resource integration,
 production board/BAR/feature negotiation, Windows ARM64 guest driver and an
