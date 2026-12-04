@@ -55,4 +55,7 @@ HvVirtio *lintel_vgpu_transport(LintelVGpu *gpu);
 /* Bounded drain: call from the VM device event loop as well as queue notify,
  * so a guest cannot monopolize a vCPU by continually extending avail.idx. */
 void lintel_vgpu_poll(LintelVGpu *gpu);
+/* Fail closed after lost async completion. Retains queues/resources until
+ * a successful guest reset; callable only while the frontend is alive. */
+void lintel_vgpu_quarantine(LintelVGpu *gpu);
 #endif

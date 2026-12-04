@@ -258,6 +258,13 @@ void lintel_vgpu_poll(LintelVGpu *g) {
     if(!g) return;
     pthread_mutex_lock(&g->mutex);retire(g);drain(g,0);drain(g,1);retire(g);pthread_mutex_unlock(&g->mutex);
 }
+void lintel_vgpu_quarantine(LintelVGpu *g) {
+    if(!g) return;
+    pthread_mutex_lock(&g->mutex);
+    g->virtio.reset_blocked=1;
+    hv_virtio_needs_reset(&g->virtio);
+    pthread_mutex_unlock(&g->mutex);
+}
 void lintel_vgpu_destroy(LintelVGpu *g) {
     if(!g || g->device) return; /* attached controller must be reset and unbound first */
     lintel_npt_control_reset(&g->neptune);

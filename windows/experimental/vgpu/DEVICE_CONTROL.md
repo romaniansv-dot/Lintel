@@ -76,6 +76,12 @@ before controller close and frontend destruction. Queue native fence callbacks
 onto the owner loop; do not re-enter from a backend callback. VM teardown and
 real backend quiescence remain unsolved.
 
+## Native runtime binding
+
+`lintel_device_open_virgl` binds both controller API tables to the same real virglrenderer namespace. `lintel_virgl_runtime_open` checks the pinned directx-native ABI and required DXMT exports, initializes Neptune in a virglrenderer build configured for in-process server and worker threads, owns a bounded callback mailbox, binds the controller and attaches the same blob-window aperture. It does not provide the required real quiescence callback or instantiate the production GPU. It does not mutate backend environment variables; the caller must set the D3D11, DXGI and D3D12 paths to the same signed D3D11-only DXMT image before any capset query. Override variables are rejected.
+
+Native callback wake functions must only signal the owner loop; `lintel_virgl_runtime_pump` forwards them without reentrant device locking. The mailbox and native cookie stay alive through renderer cleanup. Overflow permanently poisons that mailbox and requests reset; no successful completion is invented. Close requires stopped guest I/O and a successful reset; failed cleanup preserves the runtime for retry. The real public headers are compile-checked, but the automated lifecycle test substitutes fake renderer exports and a fake backend library. Neither initialization nor a CPU timeline is evidence of a physical GPU draw. The pinned proxy can force-retire pending fences after a server disconnect without reporting an error through this callback. Device-loss reporting and failure propagation must be implemented before these callbacks can safely represent guest-visible successful completion in production.
+
 ## Bounded wire dispatcher
 
 Bytewise little-endian decoding, no packet structure casts. Linux UAPI
@@ -122,7 +128,7 @@ quiesce-before-unref ordering, borrowed vs owned native destruction and blocked
 submissions. Check counts include repeated backend-contract assertions; they
 are not 1131 distinct scenarios.
 
-Existing suites remain: 50 transport, 25 decoder, 25 aperture, 16 store/window
+Existing suites remain: 52 transport, 25 decoder, 25 aperture, 16 store/window
 cases, old accepted-only bridge tests, 21 fence lifecycle cases, 189 store checks
 (including stale/wrong-kind tokens). Linux UAPI compile-time size/offset/opcode
 assertions independently verify wire structures. Run with CFLAGS sanitizer flags

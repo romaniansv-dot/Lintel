@@ -34,6 +34,12 @@ implemented by the binding. See `DEVICE_CONTROL.md` for the host contract.
 
 A successful renderer timeline is still not hardware proof: Neptune CPU timelines, including ring zero, may retire without GPU execution. The hardware-only Windows Direct3D probe from the preceding branch must eventually be run inside the actual VM and correlated with a host Metal GPU capture.
 
+## Native renderer integration (experimental)
+
+`device_virgl.c` connects the unified controller's context, blob, submission and fence operations to the pinned virglrenderer public API. `virgl_runtime.c` can initialize the process-global renderer in Neptune thread-server mode, preflight the configured DXMT image and its directx-native ABI, bind the controller and its host-visible aperture, and shut down in ownership order. `fence_mailbox.c` queues native callbacks without re-entering the GPU lock; the owner loop pumps them and a queue overflow quarantines the device instead of fabricating completions.
+
+This path requires a caller-supplied genuine CPU/GPU quiescence implementation and stable guest RAM pinning. Before any renderer/capset call, the caller must configure the three NPT backend library paths and NPT_BACKEND as documented in `virgl_runtime.h`; D3D12/capset overrides are refused. A validated library/ABI and successful initialization do not prove a D3D device or GPU draw. Renderer callback delivery, API binding, ABI rejection, reset failure and cleanup are tested using fake native exports and a fake DXMT library, not a physical GPU. The production board, display and Windows driver are not wired or tested by this path.
+
 ## Output and lifecycle contract
 
 Frame/cursor callbacks receive pointers valid **only until the callback returns**. They must copy/consume the pixels synchronously, must not retain resource pointers, and must not re-enter the device. A NULL pointer means blank/hide. Connecting these callbacks to a lifetime-safe Metal scanout is still required. Existing RAMFB presentation is not silently repurposed or replaced.
@@ -52,7 +58,7 @@ The suite compiles the shared VirtIO parser, GPU resource/control implementation
 
 Current local results:
 
-- 50 transport integration cases: scatter/gather, transfer/scanout/cursor, response safety, aggregate memory budget, ring wraparound, bounded drain, malformed rings, reset cleanup, actual queued Neptune submissions, deferred replies, retained-descriptor ownership, inline retirement, stale callbacks, outstanding-head reuse, and queue remap rejection.
+- 52 transport integration cases: scatter/gather, transfer/scanout/cursor, response safety, aggregate memory budget, ring wraparound, bounded drain, malformed rings, reset cleanup, actual queued Neptune submissions, deferred replies, retained-descriptor ownership, inline retirement, stale callbacks, outstanding-head reuse, and queue remap rejection.
 - 25 Neptune packet/deferred-response cases: capsets, context validation, command lengths/flags, ticket uniqueness, backpressure, cancellation, poisoned contexts, stale callbacks, and accepted-but-unfenced failure handling.
 - Existing 2D resource and control regression executables.
 

@@ -55,6 +55,28 @@ static int pin(void *p,uint64_t a,size_t n,void **out,void **lease) {
     *out=ram+a;*lease=ram+a;pins++;return 0;
 }
 static void unpin(void *p,void *lease) {CHECK(p==ram && lease);all_quiet();unpins++;}
+#ifdef LINTEL_TEST_VIRGL
+/* Mock only the native library exports. The real adapter, controller, bridge,
+ * resource store and window run unchanged against these entry points. */
+#include <virglrenderer.h>
+void virgl_renderer_get_cap_set(uint32_t i,uint32_t *v,uint32_t *s) {caps(i,v,s);}
+void virgl_renderer_fill_caps(uint32_t i,uint32_t v,void *p) {fill(i,v,p);}
+int virgl_renderer_context_create_with_flags(uint32_t i,uint32_t f,uint32_t n,const char *p) {return ctx_create(i,f,n,p);}
+void virgl_renderer_context_destroy(uint32_t i) {ctx_destroy(i);}
+int virgl_renderer_submit_cmd(void *p,int i,int n) {return submit(p,i,n);}
+int virgl_renderer_context_create_fence(uint32_t i,uint32_t f,uint32_t r,uint64_t x) {return fence(i,f,r,x);}
+void virgl_renderer_context_poll(uint32_t i) {poll(i);}
+int virgl_renderer_resource_create_blob(const struct virgl_renderer_resource_create_blob_args *a) {
+    NbCreateArgs b={a->res_handle,a->ctx_id,a->blob_mem,a->blob_flags,a->blob_id,a->size,a->iovecs,a->num_iovs};
+    return create(&b);
+}
+void virgl_renderer_resource_unref(uint32_t i) {unref(i);}
+void virgl_renderer_ctx_attach_resource(int c,int i) {attach(c,i);}
+void virgl_renderer_ctx_detach_resource(int c,int i) {detach(c,i);}
+int virgl_renderer_resource_map(uint32_t i,void **p,uint64_t *n) {return map(i,p,n);}
+int virgl_renderer_resource_unmap(uint32_t i) {return unmap(i);}
+int virgl_renderer_resource_get_map_info(uint32_t i,uint32_t *p) {return info(i,p);}
+#endif
 static void w32(uint8_t *p,uint32_t v) {for(unsigned i=0;i<4;i++) p[i]=(uint8_t)(v>>(i*8));}
 static void w64(uint8_t *p,uint64_t v) {w32(p,(uint32_t)v);w32(p+4,(uint32_t)(v>>32));}
 static uint32_t r32(const uint8_t *p) {return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
@@ -78,7 +100,12 @@ int main(void) {
     NbApi blobs={create,unref,attach,detach,map,unmap,info,ctx_create,ctx_destroy};
     LintelDeviceHost host={ram,quiesce},missing={0};
     CHECK(lintel_device_open(&c,&bridge,&blobs,&memory,&missing)==-EINVAL && !c);
+#ifdef LINTEL_TEST_VIRGL
+    CHECK(lintel_device_open_virgl(&c,&memory,&missing)==-EINVAL && !c);
+    CHECK(!lintel_device_open_virgl(&c,&memory,&host));
+#else
     CHECK(!lintel_device_open(&c,&bridge,&blobs,&memory,&host));
+#endif
     packet(0x108,0);CHECK(run(c,32)==40 && r32(a)==0x1102 && r32(a+24)==7);
     q[28]=1;result(c,32,0x1205);q[28]=0;
     packet(0x109,0);w32(q+24,7);w32(q+28,1);CHECK(run(c,32)==32 && r32(a)==0x1103 && a[24]==0xab);

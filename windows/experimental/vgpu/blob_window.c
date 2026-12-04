@@ -38,3 +38,10 @@ int lintel_blob_window_memory(LintelBlobWindow *w,LintelGpuAperture *a,void *opa
         .aperture_size=a->size,.alignment=LINTEL_APERTURE_PAGE};
     return 0;
 }
+
+int lintel_blob_window_matches(const LintelBlobWindow *w,const NbMemory *m) {
+    return w && w->aperture && w->pin && w->unpin && m && m->opaque==w &&
+        m->pin==pin_ram && m->unpin==unpin_ram && m->aperture_install==install &&
+        m->aperture_remove==remove_mapping && m->aperture_size==w->aperture->size &&
+        m->alignment==LINTEL_APERTURE_PAGE;
+}

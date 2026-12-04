@@ -22,6 +22,11 @@ typedef struct {
  * Renderer already initialized; API tables copied. No feature advertisement. */
 int lintel_device_open(LintelDeviceControl **out,const LintelNeptuneApi *,
                        const NbApi *,const NbMemory *,const LintelDeviceHost *);
+/* Optional real virglrenderer binding in device_virgl.c. The caller owns an
+ * already initialized exclusive renderer, memory and a genuine quiescence
+ * provider. Callback forwarding and all lifetime rules above still apply.
+ * Merely opening this controller is not GPU startup or 3D readiness. */
+int lintel_device_open_virgl(LintelDeviceControl **,const NbMemory *,const LintelDeviceHost *);
 /* Input must be an owned immutable snapshot; byte lengths include ctrl header.
  * a/q MUST NOT overlap. Return conventions match neptune_control_execute. */
 size_t lintel_device_execute(LintelDeviceControl *,uint64_t ticket,
