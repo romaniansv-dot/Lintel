@@ -59,7 +59,7 @@ The suite compiles the shared VirtIO parser, GPU resource/control implementation
 
 Current local results:
 
-- 52 transport integration cases: scatter/gather, transfer/scanout/cursor, response safety, aggregate memory budget, ring wraparound, bounded drain, malformed rings, reset cleanup, actual queued Neptune submissions, deferred replies, retained-descriptor ownership, inline retirement, stale callbacks, outstanding-head reuse, and queue remap rejection.
+- 58 transport integration cases: scatter/gather, transfer/scanout/cursor, response safety, aggregate memory budget, ring wraparound, bounded drain, malformed rings, reset cleanup, actual queued Neptune submissions, deferred replies, retained-descriptor ownership, inline retirement, stale callbacks, outstanding-head reuse, and queue remap rejection.
 - 25 Neptune packet/deferred-response cases: capsets, context validation, command lengths/flags, ticket uniqueness, backpressure, cancellation, poisoned contexts, stale callbacks, and accepted-but-unfenced failure handling.
 - Existing 2D resource and control regression executables.
 
