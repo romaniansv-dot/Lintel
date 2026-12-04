@@ -303,7 +303,7 @@ int hv_machine_add_mmio(HvMachine *m, uint64_t pa, uint64_t size, void *opaque,
                         uint64_t (*read)(void *, uint64_t, unsigned),
                         void (*write)(void *, uint64_t, uint64_t, unsigned), const char *name) {
     if (m->nmmio == HV_MAX_MMIO) return -1;
-    m->mmio[m->nmmio++] = (HvMmio){pa, size, opaque, read, write, name, 0};
+    m->mmio[m->nmmio++] = (HvMmio){.pa=pa, .size=size, .opaque=opaque, .read=read, .write=write, .name=name};
     return 0;
 }
 
@@ -400,6 +400,19 @@ void *hv_phys_ptr(HvMachine *m, uint64_t pa, uint64_t len) {
     HvRam *r = hv_ram_lookup(m, pa);
     if (!r || pa + len - r->pa > r->size) return NULL;
     return r->host + (pa - r->pa);
+}
+
+/* Optional atomic device operation. The callback owns mapping validation and
+   must keep the mapping alive throughout its compare/exchange. */
+int hv_phys_compare_exchange(HvMachine *m, uint64_t pa, unsigned size,
+                             uint64_t *expected, uint64_t desired) {
+    HvMmio *d = hv_mmio_lookup(m, pa);
+    if (!d || !d->compare_exchange) return 0;
+    if (!size || size > d->size - (pa - d->pa)) return -1;
+    if (!d->self_locked) hv_dev_lock(m);
+    int rc = d->compare_exchange(d->opaque, pa - d->pa, size, expected, desired);
+    if (!d->self_locked) hv_dev_unlock(m);
+    return rc;
 }
 
 /* MMIO is accessed in naturally sized pieces of at most 8 bytes. */

@@ -73,3 +73,17 @@ void lintel_aperture_write(LintelGpuAperture *a,uint64_t offset,uint64_t value,u
     __atomic_thread_fence(__ATOMIC_RELEASE);
     for(unsigned i=0;i<width;i++) __atomic_store_n(p+i,(uint8_t)(value>>(8*i)),__ATOMIC_RELAXED);
 }
+
+int lintel_aperture_compare_exchange(LintelGpuAperture *a,uint64_t offset,unsigned width,
+                                     uint64_t *expected,uint64_t desired) {
+    if(!expected) return -1;
+    uint8_t *p=lookup(a,offset,width);
+    if(!p || ((uintptr_t)p&(width-1))) return -1;
+    switch(width) {
+    case 1: {uint8_t e=(uint8_t)*expected;int ok=__atomic_compare_exchange_n(p,&e,(uint8_t)desired,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);*expected=e;return ok;}
+    case 2: {uint16_t e=(uint16_t)*expected;int ok=__atomic_compare_exchange_n((uint16_t *)p,&e,(uint16_t)desired,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);*expected=e;return ok;}
+    case 4: {uint32_t e=(uint32_t)*expected;int ok=__atomic_compare_exchange_n((uint32_t *)p,&e,(uint32_t)desired,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);*expected=e;return ok;}
+    case 8: return __atomic_compare_exchange_n((uint64_t *)p,expected,desired,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);
+    default:return -1;
+    }
+}

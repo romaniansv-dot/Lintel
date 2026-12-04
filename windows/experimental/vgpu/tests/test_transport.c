@@ -8,6 +8,7 @@
 static HvMachine machine;
 static HvPcie bus;
 static LintelVGpu *gpu;
+static LintelGpuAperture test_aperture;
 static HvVirtio *v;
 static unsigned frame_updates,cursor_updates,irq;
 static uint32_t frame_w,frame_h,cursor_x,cursor_y;
@@ -162,6 +163,14 @@ static LintelDeviceControl *setup_device(void) {
     LintelDeviceHost host={NULL,device_quiet};LintelDeviceControl *device=NULL;
     assert(!lintel_device_open(&device,&bridge,&blobs,&memory,&host));
     assert(!lintel_vgpu_bind_device_for_bringup(gpu,device));
+    memset(&test_aperture,0,sizeof test_aperture);
+    assert(!lintel_aperture_init(&test_aperture,4096));
+    assert(!lintel_vgpu_attach_aperture_for_bringup(gpu,&test_aperture));
+    assert(lintel_vgpu_attach_aperture_for_bringup(gpu,&test_aperture)<0);
+    assert(v->pci.bar_size[2]==4096 && v->pci.bar64[2]);
+    assert(v->pci.config[0x71]==0x84 && v->pci.config[0x84]==9 &&
+           v->pci.config[0x86]==24 && v->pci.config[0x87]==8 &&
+           v->pci.config[0x88]==2 && v->pci.config[0x89]==1);
     assert(v->features==HV_VIRTIO_F_VERSION_1 && v->config[12]==0);
     queue(0,8);queue(1,8);mmio(0x14,15,1);
     begin(0x200);w32(0x10010,17);w32(0x10018,4);w32(0x1001c,7);memcpy(machine.ram+0x10020,"test",4);
@@ -305,6 +314,18 @@ int main(void) {
     /* Actual controller dispatch, blob leases, and deferred completions run
      * through the real transport; the native renderer is a mock. */
     LintelDeviceControl *device=setup_device();
+    /* Synthetic test mapping; real integration must use the controller's own
+     * blob window. Exercise real GPU PCI callbacks and host atomic access. */
+    uint64_t generation=0, expected=7;uint64_t *shared=calloc(1,4096);assert(shared);
+    assert(!lintel_aperture_install(&test_aperture,1,0,shared,4096,4096,&generation));
+    v->pci.bar_write(&v->pci,2,0,7,4);
+    assert(v->pci.bar_read(&v->pci,2,0,4)==7);
+    assert(v->pci.bar_compare_exchange(&v->pci,2,0,4,&expected,9)==1 && expected==7 && *shared==9);
+    expected=7;assert(v->pci.bar_compare_exchange(&v->pci,2,0,4,&expected,10)==1 && expected==9 && *shared==9);
+    assert(v->pci.bar_compare_exchange(&v->pci,2,1,4,&expected,10)<0);
+    assert(v->pci.bar_compare_exchange(&v->pci,4,0,4,&expected,10)==0);
+    assert(!lintel_aperture_remove(&test_aperture,1,generation));
+    assert(v->pci.bar_compare_exchange(&v->pci,2,0,4,&expected,10)<0);free(shared);cases++;
     assert(lintel_vgpu_unbind_device(gpu)<0);
     begin(0x101);assert(issue(40,24)==0x1205); /* no parallel 2D ID pool */
     begin(0x10c);w32(0x10010,17);w32(0x10018,9);w32(0x1001c,3);w32(0x10020,1);

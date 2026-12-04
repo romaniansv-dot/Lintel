@@ -14,7 +14,7 @@ $cc -std=c11 -Wall -Wextra -Werror -pthread ${CFLAGS:-} \
   windows/experimental/vgpu/neptune_control.c windows/experimental/vgpu/device_control.c \
   windows/experimental/neptune/blob_resources.c \
   windows/experimental/gpu2d/gpu2d.c windows/experimental/gpu2d/control.c \
-  windows/experimental/vgpu/vgpu.c windows/experimental/vgpu/tests/test_transport.c \
+  windows/experimental/vgpu/vgpu.c windows/experimental/vgpu/aperture.c windows/experimental/vgpu/tests/test_transport.c \
   -o "$build/transport"
 "$build/transport"
 $cc -std=c11 -Wall -Wextra -Werror ${CFLAGS:-} -Iwindows/experimental/vgpu \
@@ -48,6 +48,23 @@ $cc -std=c11 -Wall -Wextra -Werror -pedantic ${CFLAGS:-} -Iwindows/experimental/
 "$build/device-control"
 # Linux UAPI layout assertions are independent of the bytewise portable decoder.
 if [ "$(uname -s)" = Linux ]; then
+  $cc -std=c11 -Wall -Wextra -Werror -pthread ${CFLAGS:-} \
+    -Iwindows/experimental/vgpu/tests/include -Iwindows/core -Iwindows/host -Iwindows/experimental/vgpu \
+    windows/core/memop.c windows/experimental/vgpu/aperture.c \
+    windows/experimental/vgpu/tests/test_guest_atomics.c -latomic -o "$build/guest-atomics"
+  "$build/guest-atomics"
+  # machine.c includes Arm SEV only in unrelated wake paths. Substitute NOP in
+  # this disposable Linux test copy; all tested MMIO code is unchanged.
+  sed 's/__asm__ volatile("sev" ::: "memory")/(void)0/g' windows/core/machine.c > "$build/machine-portable.c"
+  $cc -D_GNU_SOURCE -std=c11 -Wall -Wextra -Werror -pthread -ffunction-sections -fdata-sections ${CFLAGS:-} \
+    -Iwindows/experimental/vgpu/tests/include -Iwindows/core -Iwindows/host -Iwindows/devices -Iwindows/experimental/vgpu \
+    "$build/machine-portable.c" windows/core/memop.c windows/devices/pcie.c windows/devices/virtio.c \
+    windows/experimental/gpu2d/gpu2d.c windows/experimental/gpu2d/control.c \
+    windows/experimental/neptune/neptune_bridge.c windows/experimental/neptune/blob_resources.c \
+    windows/experimental/vgpu/neptune_control.c windows/experimental/vgpu/device_control.c \
+    windows/experimental/vgpu/vgpu.c windows/experimental/vgpu/aperture.c \
+    windows/experimental/vgpu/tests/test_guest_pci_atomics.c -Wl,--gc-sections -latomic -o "$build/guest-pci-atomics"
+  "$build/guest-pci-atomics"
   $cc -std=c11 -Wall -Wextra -Werror ${CFLAGS:-} \
     windows/experimental/vgpu/tests/test_wire_layout.c -o "$build/wire-layout"
   "$build/wire-layout"

@@ -4,6 +4,7 @@
 #include "virtio.h"
 #include "../neptune/neptune_bridge.h"
 #include "device_control.h"
+#include "aperture.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -35,6 +36,11 @@ int lintel_vgpu_bind_neptune_for_bringup(LintelVGpu *,LintelNeptune *);
  * outlive the GPU. The host MUST supply real CPU/GPU quiescence; mocks are only
  * for tests. Bind before device startup. Never mix with the legacy 3D binding. */
 int lintel_vgpu_bind_device_for_bringup(LintelVGpu *,LintelDeviceControl *);
+/* Attach the SAME empty aperture used by the bound controller's blob window,
+ * before guest enumeration. Experimental only: no production feature bits or
+ * scanout. Owner must keep the window/aperture alive through unbind/destroy.
+ * This exposes an atomic host-visible BAR but does not make 3D operational. */
+int lintel_vgpu_attach_aperture_for_bringup(LintelVGpu *,LintelGpuAperture *);
 /* Call on the owner loop, NOT inline/reentrantly from a renderer callback;
  * queue native callbacks to that loop. */
 int lintel_vgpu_signal_device_fence(LintelVGpu *,uint32_t,uint32_t,uint64_t);

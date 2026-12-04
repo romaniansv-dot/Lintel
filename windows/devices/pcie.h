@@ -39,6 +39,9 @@ typedef struct HvPciDev {
     void *opaque;
     uint64_t (*bar_read)(struct HvPciDev *d, int bar, uint64_t off, unsigned size);
     void (*bar_write)(struct HvPciDev *d, int bar, uint64_t off, uint64_t v, unsigned size);
+    /* 1 handled (expected receives observed), 0 unsupported, -1 fault. */
+    int (*bar_compare_exchange)(struct HvPciDev *d, int bar, uint64_t off, unsigned size,
+                                uint64_t *expected, uint64_t desired);
     void (*on_config_write)(struct HvPciDev *d);
 } HvPciDev;
 

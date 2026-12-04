@@ -281,6 +281,26 @@ static void dispatch_bar_write(HvPcie *p, uint64_t pa, uint64_t v, unsigned size
     if (d->bar_write) d->bar_write(d, bar, boff, v, size);
 }
 
+static int dispatch_bar_compare_exchange(HvPcie *p, uint64_t pa, unsigned size,
+                                         uint64_t *expected, uint64_t desired) {
+    int bar;
+    uint64_t off;
+    HvPciDev *d = bar_lookup(p, pa, &bar, &off);
+    if (!d || !d->bar_compare_exchange) return 0;
+    if (!size || size > d->bar_size[bar] - off) return -1;
+    return d->bar_compare_exchange(d, bar, off, size, expected, desired);
+}
+static int window_compare_exchange(void *opaque, uint64_t off, unsigned size,
+                                   uint64_t *expected, uint64_t desired) {
+    HvPcie *p = opaque;
+    return dispatch_bar_compare_exchange(p, p->mmio_base + off, size, expected, desired);
+}
+static int high_window_compare_exchange(void *opaque, uint64_t off, unsigned size,
+                                        uint64_t *expected, uint64_t desired) {
+    HvPcie *p = opaque;
+    return dispatch_bar_compare_exchange(p, p->high_mmio_base + off, size, expected, desired);
+}
+
 static uint64_t window_read(void *opaque, uint64_t off, unsigned size) {
     HvPcie *p = opaque;
     return dispatch_bar_read(p, p->mmio_base + off, size);
@@ -324,7 +344,8 @@ int hv_pcie_attach(HvPcie *p, HvPciDev *d) {
 void hv_pcie_add_high_mmio(HvPcie *p, uint64_t high_pa, uint64_t high_size) {
     p->high_mmio_base = high_pa;
     p->high_mmio_size = high_size;
-    hv_machine_add_mmio(p->m, high_pa, high_size, p, high_window_read, high_window_write, "pcie-high-mmio");
+    if (!hv_machine_add_mmio(p->m, high_pa, high_size, p, high_window_read, high_window_write, "pcie-high-mmio"))
+        p->m->mmio[p->m->nmmio-1].compare_exchange = high_window_compare_exchange;
 }
 
 void hv_pcie_add_pio(HvPcie *p, uint64_t pio_pa, uint64_t pio_size) {
@@ -374,6 +395,7 @@ HvPcie *hv_pcie_create(HvMachine *m, HvGic *gic, uint64_t ecam_pa, uint64_t ecam
     p->bridge.config[0x3d] = 0; /* host bridge has no INTx pin */
     hv_pcie_attach(p, &p->bridge);
     hv_machine_add_mmio(m, ecam_pa, ecam_size, p, ecam_read, ecam_write, "pcie-ecam");
-    hv_machine_add_mmio(m, mmio_pa, mmio_size, p, window_read, window_write, "pcie-mmio");
+    if (!hv_machine_add_mmio(m, mmio_pa, mmio_size, p, window_read, window_write, "pcie-mmio"))
+        m->mmio[m->nmmio-1].compare_exchange = window_compare_exchange;
     return p;
 }

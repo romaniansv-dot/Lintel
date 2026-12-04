@@ -31,6 +31,9 @@ typedef struct HvMmio {
     void (*write)(void *opaque, uint64_t off, uint64_t val, unsigned size);
     const char *name;
     int self_locked;     /* the device takes its own lock (the GIC): no device lock around it */
+    /* Optional atomic compare/exchange: 1 handled, 0 unsupported (legacy
+       MMIO behavior), -1 fault. On 1, expected receives the observed word. */
+    int (*compare_exchange)(void *opaque, uint64_t off, unsigned size, uint64_t *expected, uint64_t desired);
 } HvMmio;
 
 typedef struct HvBlock {
@@ -283,6 +286,8 @@ int hv_machine_add_mmio(HvMachine *m, uint64_t pa, uint64_t size, void *opaque,
                         uint64_t (*read)(void *, uint64_t, unsigned),
                         void (*write)(void *, uint64_t, uint64_t, unsigned), const char *name);
 
+int hv_phys_compare_exchange(HvMachine *m, uint64_t pa, unsigned size,
+                             uint64_t *expected, uint64_t desired);
 HvRam *hv_ram_lookup(HvMachine *m, uint64_t pa);
 /* Drop the translations made from the RAM page holding pa (it was written, or the guest invalidated it). */
 void hv_invalidate_code(HvMachine *m, uint64_t pa);

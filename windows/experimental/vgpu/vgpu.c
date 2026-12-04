@@ -23,6 +23,7 @@ struct LintelVGpu {
     uint32_t preferred_width, preferred_height;
     LintelNptControl neptune;
     LintelDeviceControl *device;
+    LintelGpuAperture *aperture;
     uint64_t next_ticket;
     struct {
         int active;
@@ -212,12 +213,27 @@ static void retire(LintelVGpu *g) {
 static void notify(HvVirtio *v,int queue) {LintelVGpu *g=v->dev;drain(g,queue);retire(g);}
 static uint64_t pci_read(HvPciDev *pci,int bar,uint64_t offset,unsigned size) {
     HvVirtio *v=pci->opaque;LintelVGpu *g=v->dev;
-    pthread_mutex_lock(&g->mutex);uint64_t result=g->read(pci,bar,offset,size);
+    pthread_mutex_lock(&g->mutex);
+    uint64_t result=(bar==2 && g->aperture && !v->reset_blocked) ?
+        lintel_aperture_read(g->aperture,offset,size) : g->read(pci,bar,offset,size);
     pthread_mutex_unlock(&g->mutex);return result;
 }
 static void pci_write(HvPciDev *pci,int bar,uint64_t offset,uint64_t value,unsigned size) {
     HvVirtio *v=pci->opaque;LintelVGpu *g=v->dev;
-    pthread_mutex_lock(&g->mutex);g->write(pci,bar,offset,value,size);pthread_mutex_unlock(&g->mutex);
+    pthread_mutex_lock(&g->mutex);
+    if(bar==2 && g->aperture && !v->reset_blocked) lintel_aperture_write(g->aperture,offset,value,size);
+    else if(bar!=2) g->write(pci,bar,offset,value,size);
+    pthread_mutex_unlock(&g->mutex);
+}
+static int pci_compare_exchange(HvPciDev *pci,int bar,uint64_t offset,unsigned size,
+                                uint64_t *expected,uint64_t desired) {
+    HvVirtio *v=pci->opaque;LintelVGpu *g=v->dev;
+    if(bar!=2) return 0; /* leave ordinary VirtIO MMIO behavior alone */
+    pthread_mutex_lock(&g->mutex);
+    int rc=(g->aperture && !v->reset_blocked) ?
+        lintel_aperture_compare_exchange(g->aperture,offset,size,expected,desired) : -1;
+    pthread_mutex_unlock(&g->mutex);
+    return rc<0 ? -1 : 1; /* comparison result is encoded in *expected */
 }
 LintelVGpu *lintel_vgpu_create(HvMachine *m,HvPcie *bus,uint32_t width,uint32_t height,const LintelVGpuOutput *output) {
     if(!m || !bus || !width || !height || width>8192 || height>8192) return NULL;
@@ -233,6 +249,7 @@ LintelVGpu *lintel_vgpu_create(HvMachine *m,HvPcie *bus,uint32_t width,uint32_t 
     v->config_len=16;
     g->read=v->pci.bar_read;g->write=v->pci.bar_write;
     v->pci.bar_read=pci_read;v->pci.bar_write=pci_write;
+    v->pci.bar_compare_exchange=pci_compare_exchange;
     if(hv_pcie_attach(bus,&v->pci)<0) {gpu2d_control_destroy(&g->control);pthread_mutex_destroy(&g->mutex);free(g);return NULL;}
     return g;
 }
@@ -273,6 +290,27 @@ int lintel_vgpu_bind_device_for_bringup(LintelVGpu *g,LintelDeviceControl *devic
     g->device=device;g->virtio.prepare_reset=prepare_device_reset;
     pthread_mutex_unlock(&g->mutex);return 0;
 }
+int lintel_vgpu_attach_aperture_for_bringup(LintelVGpu *g,LintelGpuAperture *a) {
+    if(!g || !a || !a->size) return -1;
+    pthread_mutex_lock(&g->mutex);
+    if(!g->device || g->aperture || g->virtio.pci.bar_size[2] || g->virtio.status ||
+       g->virtio.reset_blocked || g->virtio.q[0].enabled || g->virtio.q[1].enabled) {
+        pthread_mutex_unlock(&g->mutex);return -1;
+    }
+    for(unsigned i=0;i<LINTEL_APERTURE_SLOTS;i++) if(a->maps[i].resource) {
+        pthread_mutex_unlock(&g->mutex);return -1;
+    }
+    HvPciDev *pci=&g->virtio.pci;
+    hv_pci_add_bar(pci,2,a->size,1);
+    /* virtio_pci_cap64: SHARED_MEMORY_CFG, ID HOST_VISIBLE. */
+    pci->config[0x71]=0x84;
+    pci->config[0x84]=0x09;pci->config[0x85]=0;pci->config[0x86]=24;
+    pci->config[0x87]=8;pci->config[0x88]=2;pci->config[0x89]=1;
+    wr32(pci->config+0x8c,0);wr32(pci->config+0x90,(uint32_t)a->size);
+    wr32(pci->config+0x94,0);wr32(pci->config+0x98,(uint32_t)(a->size>>32));
+    g->aperture=a;
+    pthread_mutex_unlock(&g->mutex);return 0;
+}
 int lintel_vgpu_signal_device_fence(LintelVGpu *g,uint32_t ctx,uint32_t ring,uint64_t cookie) {
     if(!g) return 0;
     pthread_mutex_lock(&g->mutex);
@@ -286,6 +324,6 @@ int lintel_vgpu_unbind_device(LintelVGpu *g) {
        g->virtio.q[0].enabled || g->virtio.q[1].enabled) {
         pthread_mutex_unlock(&g->mutex);return -1;
     }
-    g->device=NULL;g->virtio.prepare_reset=NULL;
+    g->device=NULL;g->aperture=NULL;g->virtio.prepare_reset=NULL;
     pthread_mutex_unlock(&g->mutex);return 0;
 }

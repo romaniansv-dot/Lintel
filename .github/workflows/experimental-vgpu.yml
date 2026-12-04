@@ -5,11 +5,17 @@ on:
     paths:
       - 'windows/experimental/**'
       - 'windows/devices/virtio.*'
+      - 'windows/devices/pcie.*'
+      - 'windows/core/machine.*'
+      - 'windows/core/memop.*'
       - '.github/workflows/experimental-vgpu.yml'
   pull_request:
     paths:
       - 'windows/experimental/**'
       - 'windows/devices/virtio.*'
+      - 'windows/devices/pcie.*'
+      - 'windows/core/machine.*'
+      - 'windows/core/memop.*'
       - '.github/workflows/experimental-vgpu.yml'
 concurrency:
   group: experimental-vgpu-${{ github.head_ref || github.ref_name }}
@@ -55,6 +61,9 @@ jobs:
           sdk=$(xcrun --sdk iphoneos --show-sdk-path)
           cc=$(xcrun --sdk iphoneos --find clang)
           files=(
+            windows/core/machine.c
+            windows/core/memop.c
+            windows/devices/pcie.c
             windows/devices/virtio.c
             windows/experimental/gpu2d/gpu2d.c
             windows/experimental/gpu2d/control.c

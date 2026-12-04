@@ -48,11 +48,11 @@ From the repository root:
 sh windows/experimental/vgpu/run_tests.sh
 ```
 
-The suite compiles the actual shared VirtIO parser, GPU resource/control implementation, PCI BAR handlers, queue frontend, Neptune bridge and 3D decoder. The engine RAM lookup and PCI registration/IRQ edges are stubbed; renderer calls in these tests are mocked. This is not a Windows guest or GPU execution test.
+The suite compiles the shared VirtIO parser, GPU resource/control implementation, PCI BAR handlers, queue frontend, Neptune bridge and 3D decoder. One Linux test also exercises actual guest instruction emulation through physical MMIO and low/high PCI windows to the GPU aperture, while mocking the MMU, GIC, JIT and native renderer. The other transport harness stubs engine RAM and PCI registration/IRQ edges. This is not a Windows guest or GPU execution test.
 
 Current local results:
 
-- 49 transport integration cases: scatter/gather, transfer/scanout/cursor, response safety, aggregate memory budget, ring wraparound, bounded drain, malformed rings, reset cleanup, actual queued Neptune submissions, deferred replies, retained-descriptor ownership, inline retirement, stale callbacks, outstanding-head reuse, and queue remap rejection.
+- 50 transport integration cases: scatter/gather, transfer/scanout/cursor, response safety, aggregate memory budget, ring wraparound, bounded drain, malformed rings, reset cleanup, actual queued Neptune submissions, deferred replies, retained-descriptor ownership, inline retirement, stale callbacks, outstanding-head reuse, and queue remap rejection.
 - 25 Neptune packet/deferred-response cases: capsets, context validation, command lengths/flags, ticket uniqueness, backpressure, cancellation, poisoned contexts, stale callbacks, and accepted-but-unfenced failure handling.
 - Existing 2D resource and control regression executables.
 
@@ -75,4 +75,4 @@ Do not merge this as a completed GPU feature or label the app “Windows 3D acce
 
 Scalar little-endian reads/writes support widths 1/2/4/8. Aligned shared command-ring words use host acquire/release atomics; unaligned accesses are bytewise, not word-atomic. Unmapped space, page padding and accesses crossing a blob's actual byte extent cannot expose adjacent host data. The owning device lock must serialize map changes and MMIO accesses, and the aperture entry must be removed before the renderer unmaps/frees its host pointer. This primitive does not take ownership or make an untrusted host pointer safe by itself.
 
-There are 22 additional mapping/access regression cases, including 100000 producer/renderer-reader publication checks. These exercise CPU shared-memory ordering, **not GPU completion or Windows rendering**. The primitive is compiled/tested but does not yet register a PCI shared-memory BAR or advertise RESOURCE_BLOB; the `blob_window` adapter connects it to the blob-resource manager, but real VM RAM pinning, guest packet/context ownership and failure-aware teardown still need integration.
+An opt-in bring-up binding adds a 64-bit host-visible PCI shared-memory BAR and capability, using the same aperture as the blob window. It does not enable the RESOURCE_BLOB feature, register the GPU on the production board, provide a scanout, or implement real renderer/GPU quiescence. Aligned 1/2/4/8-byte accesses use true host compare/exchange through guest CAS, RMW and exclusive-store emulation; 16-byte GPU atomics fail closed. Map/unmap and accesses must share the device lock. Tests cover contention with a simulated renderer thread and guest instructions through the PCI bus; they do **not** demonstrate Windows rendering or GPU completion.
