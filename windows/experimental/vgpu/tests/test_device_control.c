@@ -10,8 +10,8 @@ static unsigned checks,creates,destroys,unrefs,pins,unpins,submits,maps,attaches
 #define CHECK(x) do {checks++;if(!(x)) {fprintf(stderr,"line %d: %s\n",__LINE__,#x);abort();}} while(0)
 static LintelGpuAperture aperture;
 static uint8_t *ram,*mapping;
-static uint8_t live[64],quiet[64];
-static int fail_quiet,fail_resume,fail_unmap,fail_create,fail_context,fail_fence,short_map;
+static uint8_t live[64],quiet[64],stopped[64];
+static int fail_stop,fail_quiet,fail_resume,fail_unmap,fail_create,fail_context,fail_fence,short_map;
 static unsigned resumes;
 static uint64_t cookie;
 static const struct iovec *retained;
@@ -20,20 +20,27 @@ static void fill(uint32_t id,uint32_t v,void *p) {CHECK(id==7 && v<=1);memset(p,
 static int ctx_create(uint32_t id,uint32_t flags,uint32_t len,const char *name) {
     CHECK(id<64 && flags==7 && len==4 && !memcmp(name,"test",4));
     if(fail_context) return 55;
-    CHECK(!live[id]);live[id]=1;quiet[id]=1;creates++;return 0;
+    CHECK(!live[id]);live[id]=1;quiet[id]=1;stopped[id]=0;creates++;return 0;
 }
 static void ctx_destroy(uint32_t id) {CHECK(live[id] && quiet[id]);live[id]=0;destroys++;}
-static int submit(void *p,int id,int count) {CHECK(p && count==1 && live[id]);quiet[id]=0;submits++;return 0;}
+static int submit(void *p,int id,int count) {CHECK(p && count==1 && live[id] && !stopped[id]);quiet[id]=0;submits++;return 0;}
 static int fence(uint32_t id,uint32_t flags,uint32_t ring,uint64_t value) {
     CHECK(live[id] && flags==0 && ring==2);cookie=value;return fail_fence?44:0;
 }
 static void poll(uint32_t id) {CHECK(live[id]);}
-static int quiesce(void *p,uint32_t id) {
-    CHECK(p==ram && live[id]);if(fail_quiet) return 33;quiet[id]=1;return 0;
+static int suspend(void *p,uint32_t id) {
+    CHECK(p==ram && live[id]);stopped[id]=1;
+    return fail_stop ? 32 : 0;
+}
+static int drain(void *p,uint32_t id) {
+    CHECK(p==ram && live[id]);
+    for(unsigned i=0;i<64;i++) CHECK(!live[i] || stopped[i]);
+    if(fail_quiet) return 33;
+    quiet[id]=1;return 0;
 }
 static int resume(void *p,uint32_t id) {
-    CHECK(p==ram && live[id] && quiet[id]);resumes++;
-    quiet[id]=0; /* A failed resume may still have restarted work. */
+    CHECK(p==ram && live[id] && quiet[id] && stopped[id]);resumes++;
+    quiet[id]=0;stopped[id]=0; /* A failed resume may still have restarted work. */
     if(fail_resume==(int)id) return 77;
     return 0;
 }
@@ -105,7 +112,7 @@ int main(void) {
     CHECK(!lintel_blob_window_memory(&window,&aperture,ram,pin,unpin,&memory));
     LintelNeptuneApi bridge={caps,fill,ctx_create,ctx_destroy,submit,fence,poll};
     NbApi blobs={create,unref,attach,detach,map,unmap,info,ctx_create,ctx_destroy};
-    LintelDeviceHost host={ram,quiesce,resume},missing={0},missing_resume={ram,quiesce,NULL};
+    LintelDeviceHost host={ram,suspend,drain,resume},missing={0},missing_resume={ram,suspend,drain,NULL};
     CHECK(lintel_device_open(&c,&bridge,&blobs,&memory,&missing_resume)==-EINVAL && !c);
     CHECK(lintel_device_open(&c,&bridge,&blobs,&memory,&missing)==-EINVAL && !c);
 #ifdef LINTEL_TEST_VIRGL
@@ -144,6 +151,7 @@ int main(void) {
     CHECK(lintel_device_take_response(c,&t,a) && t==pending_ticket && r32(a)==0x1100 && a[20]==2 && r32(a+8)==987);
     CHECK(!lintel_device_take_response(c,&t,a));
     /* Completion above is deliberately NOT treated as CPU/GPU quiescence. */
+    fail_stop=1;CHECK(lintel_device_reset(c)==32 && destroys==0 && unrefs==0);fail_stop=0;
     fail_quiet=1;CHECK(lintel_device_reset(c)==33 && destroys==0 && unrefs==0 && unpins==2);
     CHECK(lintel_aperture_read(&aperture,0,4)==0x12345678);
     make_submit();result(c,36,0x1200);CHECK(submits==1);

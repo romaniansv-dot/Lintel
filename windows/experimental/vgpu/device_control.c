@@ -34,10 +34,15 @@ static DeviceResource *resource(LintelDeviceControl *c,uint32_t id) {
     return NULL;
 }
 static int quiesce(LintelDeviceControl *c) {
-    if(!c->host.quiesce_context) {c->blocked=1;return -ENOTSUP;}
-    /* All contexts, not just creator: shared resources may be attached anywhere. */
+    /* First suspend every producer, THEN drain every device. A shared blob can
+     * be referenced by multiple contexts; a per-context stop+drain in one pass
+     * would let a later context submit more work against an already-drained one. */
     for(unsigned i=0;i<NB_MAX_CONTEXTS;i++) if(c->contexts[i].id) {
-        int e=c->host.quiesce_context(c->host.opaque,c->contexts[i].id);
+        int e=c->host.suspend_context(c->host.opaque,c->contexts[i].id);
+        if(e) {c->blocked=1;return e;}
+    }
+    for(unsigned i=0;i<NB_MAX_CONTEXTS;i++) if(c->contexts[i].id) {
+        int e=c->host.drain_context(c->host.opaque,c->contexts[i].id);
         if(e) {c->blocked=1;return e;}
     }
     return 0;
@@ -61,7 +66,7 @@ static int destroy_context(LintelDeviceControl *c,DeviceContext *ctx) {
 }
 int lintel_device_open(LintelDeviceControl **out,const LintelNeptuneApi *bridge,
                        const NbApi *api,const NbMemory *memory,const LintelDeviceHost *host) {
-    if(!out || *out || !host || !host->quiesce_context || !host->resume_context) return -EINVAL;
+    if(!out || *out || !host || !host->suspend_context || !host->drain_context || !host->resume_context) return -EINVAL;
     LintelDeviceControl *c=calloc(1,sizeof *c);if(!c) return -ENOMEM;
     int e=lintel_neptune_open(&c->bridge,bridge);
     if(e) {free(c);return e;}

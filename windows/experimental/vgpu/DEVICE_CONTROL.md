@@ -28,14 +28,15 @@ VirtIO queue frontend, without enabling production or advertising capabilities.
   immutable snapshots, not live guest RAM; request and response must not overlap.
   The store owns copied iovec/span metadata and stable pin leases. Resource and
   context wire IDs map to nonrecycling internal tokens, not raw host pointers.
-- `LintelDeviceHost.quiesce_context` is mandatory even if only unfenced submits
-  are used. Zero means all host CPU workers, native callbacks, GPU commands and
-  DMA accessing that context or its shared blobs are truly stopped and remain
-  stopped until `resume_context` is explicitly called. Real host
-  implementations must include work accepted before fence-creation failure.
-  A Neptune CPU command-ring fence, a polled completion, or an idle vCPU is NOT
-  GPU proof. Both callbacks are mandatory. No production quiescence/resume
-  implementation is supplied here.
+- `LintelDeviceHost.suspend_context`, `drain_context`, and `resume_context`
+  are mandatory, including for unfenced submissions. First suspend every live
+  context, stopping CPU/worker producers until explicit resume; then drain every
+  context's accepted GPU and DMA work, including failed-fence submissions.
+  Waiting for one context while another can still submit against shared blobs
+  is insufficient. Both suspend and drain must be idempotent for reset retry.
+  Callbacks must be queued, never re-enter the controller. A Neptune CPU ring
+  fence or an idle vCPU is NOT GPU proof. No production implementation of these
+  callbacks is supplied here.
 - Cleanup conservatively quiesces ALL live contexts before detach, unmap,
   unref, context destruction and reset (foreign context attachments are possible).
   Mapping also quiesces first because a failed map may need unmap rollback.
@@ -83,7 +84,7 @@ real backend quiescence remain unsolved.
 
 ## Native runtime binding
 
-`lintel_device_open_virgl` binds both controller API tables to the same real virglrenderer namespace. `lintel_virgl_runtime_open` checks the pinned directx-native ABI and required DXMT exports, initializes Neptune in a virglrenderer build configured for in-process server and worker threads, owns a bounded callback mailbox, binds the controller and attaches the same blob-window aperture. It does not provide the required real quiescence/resume callbacks or instantiate the production GPU. It does not mutate backend environment variables; the caller must set the D3D11, DXGI and D3D12 paths to the same signed D3D11-only DXMT image before any capset query. Override variables are rejected.
+`lintel_device_open_virgl` binds both controller API tables to the same real virglrenderer namespace. `lintel_virgl_runtime_open` checks the pinned directx-native ABI and required DXMT exports, initializes Neptune in a virglrenderer build configured for in-process server and worker threads, owns a bounded callback mailbox, binds the controller and attaches the same blob-window aperture. It does not provide the required real suspend/drain/resume callbacks or instantiate the production GPU. It does not mutate backend environment variables; the caller must set the D3D11, DXGI and D3D12 paths to the same signed D3D11-only DXMT image before any capset query. Override variables are rejected.
 
 Native callback wake functions must only signal the owner loop; `lintel_virgl_runtime_pump` forwards them without reentrant device locking. The mailbox and native cookie stay alive through renderer cleanup. Overflow permanently poisons that mailbox and requests reset; no successful completion is invented. Close requires stopped guest I/O and a successful reset; failed cleanup preserves the runtime for retry. The real public headers are compile-checked, but the automated lifecycle test substitutes fake renderer exports and a fake backend library. Neither initialization nor a CPU timeline is evidence of a physical GPU draw. The pinned proxy can force-retire pending fences after a server disconnect without reporting an error through this callback. Device-loss reporting and failure propagation must be implemented before these callbacks can safely represent guest-visible successful completion in production.
 
@@ -124,14 +125,14 @@ validation; this adapter does not sandbox Neptune commands.
 ## Executable evidence
 
 `sh windows/experimental/vgpu/run_tests.sh` runs the real store/bridge/decoder/
-window together against a mock native backend. The unified suite reports 1436
+window together against a mock native backend. The unified suite reports 2738
 assertion checks, including backend create failure, copied metadata and leases,
 request/flag/length/overflow rejection, duplicate IDs/tickets, deferred and
 cancelled replies, fence poisoning, stale cookies after reset and ID reuse,
-mandatory quiescence failure, failed and partial multi-context resume, map rollback/unmap quarantine, cleanup retry,
+all-contexts-suspended-before-drain, suspend/drain failure, failed and partial multi-context resume, map rollback/unmap quarantine, cleanup retry,
 quiesce-before-unref ordering, borrowed vs owned native destruction and blocked
 submissions. Check counts include repeated backend-contract assertions; they
-are not 1436 distinct scenarios.
+are not 2738 distinct scenarios.
 
 Existing suites remain: 52 transport, 25 decoder, 25 aperture, 16 store/window
 cases, old accepted-only bridge tests, 21 fence lifecycle cases, 189 store checks

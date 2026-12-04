@@ -11,7 +11,7 @@ typedef struct LintelVirglRuntime LintelVirglRuntime;
  * accepted; never mutate these environment variables while it is alive.
  * `memory` must come from `window`, whose aperture must be `aperture`. The
  * The linked virglrenderer must use in-process server and worker threads.
- * renderer, window, pin callbacks, GPU, wake target and genuine quiesce/resume host
+ * renderer, window, pin callbacks, GPU, wake target and genuine suspend/drain/resume host
  * must outlive this runtime; no production 3D feature is advertised here.
  * `wake` may run on any native thread and must only wake the VM owner loop.
  * On a lifecycle-invariant failure after binding, open may return an error with

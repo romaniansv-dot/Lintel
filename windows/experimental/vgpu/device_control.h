@@ -6,13 +6,17 @@
 typedef struct LintelDeviceControl LintelDeviceControl;
 typedef struct {
     void *opaque;
-    /* Mandatory, synchronous, non-reentrant owner-loop callback. Success means
-     * ALL host CPU and GPU work referencing this context or its shared blobs
-     * has stopped and cannot resume until resume_context is called.
-     * Includes unfenced/failed submissions, native workers and DMA. Neither a
-     * CPU-ring fence nor bridge completion alone satisfies this contract.
-     * Failure changes no resource ownership. No fake implementation supplied. */
-    int (*quiesce_context)(void *,uint32_t);
+    /* Mandatory, synchronous, non-reentrant owner-loop callbacks. Suspend
+     * prevents new CPU submissions and autonomous worker submissions for this
+     * context until resume; previously submitted GPU/DMA may still be active.
+     * Callbacks must not re-enter the controller. Drain waits for all
+     * its already-accepted GPU/DMA work, including failed-fence submissions.
+     * The controller suspends ALL contexts before draining any, since resources
+     * can be shared. Suspend and drain must be idempotent for reset retry.
+     * A failed callback may have partially changed execution state; ownership
+     * remains retained and all contexts will be suspended/drained again. */
+    int (*suspend_context)(void *,uint32_t);
+    int (*drain_context)(void *,uint32_t);
     /* Mandatory: resume a quiesced live context after successful cleanup.
      * If this fails, the context may have partially resumed: the controller
      * blocks new commands and must quiesce all contexts again before cleanup. */
