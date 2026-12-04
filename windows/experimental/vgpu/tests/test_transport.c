@@ -375,6 +375,15 @@ int main(void) {
     assert(!lintel_aperture_remove(&test_aperture,1,generation));
     assert(v->pci.bar_compare_exchange(&v->pci,2,0,4,&expected,10)<0);free(shared);cases++;
     assert(lintel_vgpu_unbind_device(gpu)<0);
+    /* The actual Windows WDDM driver sends a zeroed GET_DISPLAY_INFO header.
+     * Discovering a mode does not imply a working 3D scanout. */
+    begin(0x100);assert(issue(24,408)==0x1101 && last_written(0)==408);
+    assert(r32(0x40020)==1280 && r32(0x40024)==720 && r32(0x40028)==1);cases++;
+    begin(0x100);issue(24,24);assert(last_written(0)==0);cases++;
+    begin(0x100);w32(0x10004,1);assert(issue(24,408)==0x1205);cases++;
+    begin(0x100);w32(0x10010,17);assert(issue(24,408)==0x1205);cases++;
+    begin(0x100);w32(0x10014,1);assert(issue(24,408)==0x1205);cases++;
+    begin(0x100);assert(issue(25,408)==0x1205);cases++;
     begin(0x101);assert(issue(40,24)==0x1205); /* no parallel 2D ID pool */
     begin(0x10c);w32(0x10010,17);w32(0x10018,9);w32(0x1001c,3);w32(0x10020,1);
     w32(0x10024,1);w64(0x10028,123);w64(0x10030,4096);w64(0x10038,0x90000);w32(0x10040,4096);

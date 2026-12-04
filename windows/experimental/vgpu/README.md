@@ -21,8 +21,9 @@ The protocol-bring-up binding `lintel_vgpu_bind_neptune_for_bringup` connects th
 Binding requires a ready, exclusively owned Neptune bridge with no live contexts or pending callbacks, and must happen before queue enable/driver startup. The renderer must outlive the GPU. All backend entry points and callback forwarding must run on the same serialized device event loop. GPU PCI accesses and polling share the frontend lock; callbacks must not re-enter the GPU. Never invoke bridge callbacks directly from an unrelated GPU worker thread; enqueue them onto the owner loop.
 
 An additional `lintel_vgpu_bind_device_for_bringup` connects the unified blob
-controller to the same queues, exclusively: it rejects 2D/cursor use rather than
-sharing resource IDs unsafely. A failure-aware transport reset preserves queue
+controller to the same queues, exclusively: it accepts unfenced display-mode
+discovery, but rejects 2D resources/cursor use rather than sharing resource IDs
+unsafely. This does not implement blob scanout. A failure-aware transport reset preserves queue
 and resource ownership when host quiescence or resumption fails and allows retry. Native fence
 callbacks must be queued to the serialized owner loop. A successful guest reset,
 stopped callbacks/PCI access and explicit unbind are mandatory before controller

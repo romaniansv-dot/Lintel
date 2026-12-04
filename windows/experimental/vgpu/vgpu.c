@@ -110,6 +110,18 @@ static uint32_t execute_control(LintelVGpu *g,const HvVirtqElem *e,uint32_t size
     if(size<24 || capacity<24 || hv_virtq_read(v,e,0,g->request,size)!=size) return 0;
     uint32_t command=rd32(g->request),flags=rd32(g->request+4);
     if(size>REQUEST_2D_LIMIT && !g->device && !(g->neptune.renderer && command==0x207)) return 0;
+    /* Display discovery owns no resource IDs and can coexist with the blob
+     * controller. Do not manufacture a completion for fenced queries: renderer
+     * timeline ordering is not yet implemented for this path. */
+    if(g->device && command==0x100 && !lintel_device_is_blocked(g->device)) {
+        if(size!=24 || flags || rd32(g->request+16) || rd32(g->request+20)) {
+            fail_header(g->response,g->request,0x1205);
+            return hv_virtq_write(v,e,0,g->response,24);
+        }
+        size_t n=gpu2d_control_execute(&g->control,g->request,size,g->response,
+                                      capacity<408?capacity:408);
+        return n ? hv_virtq_write(v,e,0,g->response,(uint32_t)n) : 0;
+    }
     bool route3d=command==0x108 || command==0x109 || command==0x10c || command==0x10d ||
                  (command>=0x200 && command<=0x209);
     if(g->device || (g->neptune.renderer && route3d)) {
