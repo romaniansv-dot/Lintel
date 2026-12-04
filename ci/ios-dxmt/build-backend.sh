@@ -5,6 +5,10 @@ cd "$ROOT"
 OUT="$ROOT/build/ios-dxmt"
 mkdir -p "$OUT"
 python3 ci/ios-dxmt/check-pins.py
+# Apply a reviewed, version-pinned embedder API patch after checking source pins.
+PATCH="$ROOT/ci/ios-dxmt/patches/dxmt-gpu-idle.patch"
+git -C upstream-dxmt apply --check "$PATCH"
+git -C upstream-dxmt apply "$PATCH"
 SDK=$(xcrun --sdk iphoneos --show-sdk-path)
 export SDK OUT
 python3 - <<'PY'
@@ -33,7 +37,7 @@ install_name_tool -id @rpath/libdxmt-native.dylib "$LIB"
 if codesign -d "$LIB" >/dev/null 2>&1; then codesign --remove-signature "$LIB"; fi
 python3 ci/ios-dxmt/verify-macho.py "$LIB"
 nm -gU "$LIB" > "$OUT/exports.txt"
-for symbol in _D3D11CreateDevice _dxmt_native_abi_version _dxmt_event_create _dxmt_d3d11_buffer_bind_external_fd; do
+for symbol in _D3D11CreateDevice _dxmt_native_abi_version _dxmt_event_create _dxmt_d3d11_buffer_bind_external_fd _dxmt_d3d11_wait_idle; do
   grep -Eq "[[:space:]]${symbol}$" "$OUT/exports.txt"
 done
 otool -L "$LIB" | tee "$OUT/dylib-dependencies.txt"
@@ -51,7 +55,7 @@ mkdir -p "$OUT/install/licenses" "$OUT/install/provenance"
 cp upstream-dxmt/LICENSE upstream-dxmt/COPYING.LIB "$OUT/install/licenses/"
 cp upstream-llvm/llvm/LICENSE.TXT "$OUT/install/licenses/LLVM-LICENSE.TXT"
 cp upstream-dxmt/subprojects/directx-native/LICENSE "$OUT/install/licenses/directx-native-LICENSE"
-cp ci/ios-dxmt/pins.json "$OUT/install/provenance/"
+cp ci/ios-dxmt/pins.json ci/ios-dxmt/patches/dxmt-gpu-idle.patch "$OUT/install/provenance/"
 cp "$OUT/exports.txt" "$OUT/dylib-dependencies.txt" "$OUT/commands.txt" \
   "$OUT/iphoneos-arm64.ini" "$OUT/llvm-ios/target-CMakeCache.txt" "$OUT/install/provenance/"
 {
