@@ -82,6 +82,9 @@ typedef struct HvWinVirt {
 
     uint32_t ged_events;
     void (*poll)(void);
+    /* CPU-0-only owner work, called after releasing dev_mu. Use this for
+     * pause-all-vCPU GPU servicing; ordinary board poll remains under dev_mu. */
+    void (*owner_poll)(void);
 } HvWinVirt;
 
 uint8_t *hv_alloc_no_footprint(uint64_t size);

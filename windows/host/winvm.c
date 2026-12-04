@@ -22,6 +22,12 @@
 #include "fb_display.h"
 #include "net_slirp.h"
 #include "share.h"
+#if TARGET_OS_IPHONE
+#include "../experimental/vgpu/vgpu.h"
+#include "../experimental/vgpu/virgl_runtime.h"
+#include "../experimental/vgpu/blob_window.h"
+#include "../experimental/vgpu/fb_present.h"
+#endif
 
 static HvMachine m;
 static HvWinVmRamLifetime ram_lifetime;
@@ -34,11 +40,19 @@ static HvDisk disk1 = {.fd = -1};
 static int net_on;
 static int share_on;
 static _Atomic int stop_requested;
+static _Atomic(HvWinVmOwnerPoll) owner_poll_callback;
 
 static os_unfair_lock display_lock = OS_UNFAIR_LOCK_INIT;
 static CFTypeRef display_layer;
 static int display_layer_set;
 static _Atomic(HvFbDisplay *) display_fb;
+#if TARGET_OS_IPHONE
+static LintelVGpu *guest_gpu;
+static LintelVirglRuntime *guest_gpu_runtime;
+static LintelGpuAperture guest_gpu_aperture;
+static LintelBlobWindow guest_gpu_window;
+static NbMemory guest_gpu_memory;
+#endif
 
 static void (*exit_cb)(int reason);
 
@@ -58,6 +72,44 @@ const char *hv_winvm_reason_name(int r) {
 
 static void board_poll(void) {
     if (net_on) hv_net_poll();
+}
+
+static void board_owner_poll(void) {
+    HvWinVmOwnerPoll poll=atomic_load_explicit(&owner_poll_callback,memory_order_acquire);
+    if(poll) poll();
+}
+
+#if TARGET_OS_IPHONE
+static void gpu_wake_owner(void *opaque) {
+    hv_machine_wake((HvMachine *)opaque);
+}
+
+static void gpu_owner_poll(void) {
+    if(!guest_gpu || !guest_gpu_runtime) return;
+    lintel_vgpu_poll(guest_gpu);
+    int rc=lintel_virgl_runtime_pump(guest_gpu_runtime);
+    if(rc<0) {
+        fprintf(stderr,"winvm: experimental GPU callback pump failed (%d); quarantining device\n",rc);
+        lintel_vgpu_quarantine(guest_gpu);
+    }
+}
+
+static void gpu_2d_frame(void *opaque,const uint8_t *pixels,uint32_t width,
+                         uint32_t height,uint32_t stride) {
+    HvFbDisplay *fb=opaque;
+    if(!pixels) {hv_fb_display_clear_gpu(fb);return;}
+    uint64_t bytes=(uint64_t)stride*height;
+    (void)hv_fb_display_publish_gpu(fb,pixels,bytes,width,height,stride,0,1);
+}
+
+static void gpu_2d_cursor(void *opaque,const uint8_t *pixels,uint32_t x,
+                          uint32_t y,uint32_t hot_x,uint32_t hot_y) {
+    (void)opaque;(void)pixels;(void)x;(void)y;(void)hot_x;(void)hot_y;
+}
+#endif
+
+void hv_winvm_set_owner_poll(HvWinVmOwnerPoll poll) {
+    atomic_store_explicit(&owner_poll_callback,poll,memory_order_release);
 }
 
 static int fail(char *err, size_t n, const char *msg) {
@@ -218,12 +270,57 @@ int hv_winvm_create(const HvWinVmConfig *c, char *err, size_t errlen) {
     }
     if (board.hda && c->enable_sound) hv_audio_attach_hda(board.hda);
     board.poll = board_poll;
+    board.owner_poll = board_owner_poll;
 
     os_unfair_lock_lock(&display_lock);
     if (display_layer_set && board.fb) hv_fb_metal_set_layer(board.fb, (void *)display_layer);
     atomic_store_explicit(&display_fb, board.fb, memory_order_release);
     os_unfair_lock_unlock(&display_lock);
     (void)hv_winvm_ram_publish(&ram_lifetime);
+
+#if TARGET_OS_IPHONE
+    /* The fallback 2D device is safe to expose without a renderer. 3D feature
+     * negotiation remains off unless the bundled DXMT/Neptune runtime, guest
+     * RAM window, atomic BAR aperture, and real host quiescence all initialize. */
+    LintelVGpuOutput gpu_output={.opaque=board.fb,.frame=gpu_2d_frame,
+                                 .cursor=gpu_2d_cursor};
+    uint32_t gpu_width=c->display_width>=320 && c->display_width<=4096 ?
+                       c->display_width : 1280;
+    uint32_t gpu_height=c->display_height>=240 && c->display_height<=2160 ?
+                        c->display_height : 720;
+    guest_gpu=lintel_vgpu_create(&m,board.pcie,gpu_width,gpu_height,&gpu_output);
+    if(!guest_gpu) {
+        fprintf(stderr,"winvm: experimental VirtIO GPU transport unavailable\n");
+        return 0;
+    }
+    const char *dxmt=getenv("NPT_D3D11_LIBRARY_PATH");
+    if(!dxmt || !*dxmt) {
+        fprintf(stderr,"winvm: DXMT not bundled; GPU remains 2D-only\n");
+        return 0;
+    }
+    int gpu_rc=lintel_aperture_init(&guest_gpu_aperture,256ULL*1024*1024);
+    if(!gpu_rc)
+        gpu_rc=lintel_blob_window_memory(&guest_gpu_window,&guest_gpu_aperture,
+             NULL,hv_winvm_pin_guest_ram,hv_winvm_unpin_guest_ram,
+             &guest_gpu_memory);
+    LintelDeviceHost gpu_host={.opaque=board.fb,.present_blob=lintel_fb_present_blob};
+    if(!gpu_rc)
+        gpu_rc=lintel_virgl_runtime_open(&guest_gpu_runtime,guest_gpu,
+             &guest_gpu_window,&guest_gpu_memory,&guest_gpu_aperture,&gpu_host,
+             gpu_wake_owner,&m);
+    if(gpu_rc) {
+        fprintf(stderr,"winvm: DXMT/Neptune startup failed (%d); GPU remains unavailable\n",gpu_rc);
+        if(guest_gpu_runtime) {
+            /* Preserve ownership if close cannot prove cleanup; never free
+             * resources still reachable from renderer callbacks. */
+            if(lintel_virgl_runtime_close(&guest_gpu_runtime))
+                lintel_vgpu_quarantine(guest_gpu);
+        }
+        return 0;
+    }
+    hv_winvm_set_owner_poll(gpu_owner_poll);
+    fprintf(stderr,"winvm: experimental Neptune/DXMT VirtIO GPU initialized; hardware rendering unverified\n");
+#endif
     return 0;
 }
 

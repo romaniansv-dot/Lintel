@@ -21,6 +21,8 @@ static uint8_t frame_first,cursor_first;
 static int cursor_visible;
 static uint32_t cases;
 static unsigned wake_count;
+static unsigned pause_calls,resume_calls;
+static int test_dev_lock_depth;
 static void wake_owner(void *opaque) {(void)opaque;__atomic_add_fetch(&wake_count,1,__ATOMIC_RELAXED);}
 struct CallbackArgs {LintelFenceMailbox *mailbox;uint64_t cookie;};
 static void *native_callback_thread(void *opaque) {
@@ -51,6 +53,11 @@ void hv_pci_init(HvPciDev *d,uint16_t vendor,uint16_t device,uint32_t cls,uint16
 }
 void hv_pci_add_bar(HvPciDev *d,int bar,uint64_t size,int is64) {d->bar_size[bar]=size;d->bar64[bar]=(uint8_t)is64;}
 void hv_pci_set_intx(HvPciDev *d,int level) {(void)d;irq=(unsigned)level;}
+void hv_dev_lock(HvMachine *m) {(void)m;assert(!test_dev_lock_depth);test_dev_lock_depth++;}
+void hv_dev_unlock(HvMachine *m) {(void)m;assert(test_dev_lock_depth==1);test_dev_lock_depth--;}
+void hv_machine_wake(HvMachine *m) {assert(m==&machine);}
+int hv_machine_pause_guest(HvMachine *m) {assert(m==&machine && !test_dev_lock_depth);pause_calls++;return 0;}
+int hv_machine_resume_guest(HvMachine *m) {assert(m==&machine && !test_dev_lock_depth);resume_calls++;return 0;}
 int hv_pcie_attach(HvPcie *b,HvPciDev *d) {
     for(int i=0;i<HV_PCI_SLOTS;i++) if(!b->dev[i]) {b->dev[i]=d;d->bus=b;d->slot=i;return i;}
     return -1;
@@ -67,7 +74,11 @@ static void w32(uint64_t a,uint32_t x) {memcpy(machine.ram+a,&x,4);}
 static void w64(uint64_t a,uint64_t x) {memcpy(machine.ram+a,&x,8);}
 static uint16_t r16(uint64_t a) {uint16_t x;memcpy(&x,machine.ram+a,2);return x;}
 static uint32_t r32(uint64_t a) {uint32_t x;memcpy(&x,machine.ram+a,4);return x;}
-static void mmio(uint64_t off,uint64_t value,unsigned size) {v->pci.bar_write(&v->pci,4,off,value,size);}
+static void mmio(uint64_t off,uint64_t value,unsigned size) {
+    v->pci.bar_write(&v->pci,4,off,value,size);
+    if(v->prepare_reset && (off==0x3000 || (off==0x14 && (uint8_t)value==0)))
+        lintel_vgpu_poll(gpu);
+}
 static void queue(unsigned qi,unsigned size) {
     mmio(0x16,qi,2);mmio(0x18,size,2);
     mmio(0x20,qi?0x6000:0x1000,8);mmio(0x28,qi?0x8000:0x3000,8);
@@ -131,22 +142,22 @@ static int prepare_test_reset(HvVirtio *transport) {
 static void npt_cap(uint32_t id,uint32_t *version,uint32_t *size) {assert(id==7);*version=1;*size=16;}
 static void npt_fill(uint32_t id,uint32_t version,void *out) {assert(id==7 && version<=1);memset(out,0x62,16);}
 static int npt_create(uint32_t id,uint32_t flags,uint32_t len,const char *name) {
-    assert(id==17 && flags==7 && len==4 && !memcmp(name,"test",4));return 0;
+    assert((id==17 || id==18) && flags==7 && len==4 && !memcmp(name,"test",4));return 0;
 }
-static void npt_destroy(uint32_t id) {assert(id==17);}
+static void npt_destroy(uint32_t id) {assert(id==17 || id==18);}
 static int npt_submit(void *data,int context,int words) {assert(data && context==17 && words==2);return 0;}
 static int npt_fence(uint32_t context,uint32_t flags,uint32_t ring,uint64_t cookie) {
     assert(context==17 && !flags && ring==4);renderer_cookie=cookie;
     if(retire_inline) assert(lintel_neptune_signal_fence(&npt,17,4,cookie));
     return 0;
 }
-static void npt_poll(uint32_t context) {assert(context==17);}
+static void npt_poll(uint32_t context) {assert(context==17 || context==18);}
 /* Real controller and virtqueue, deliberately mocked native GPU and memory. */
 static unsigned blob_created,blob_freed,blob_pins,blob_unpins,device_destroys;
 static int device_quiet_failure;
-static int device_quiet(void *p,uint32_t id) {(void)p;assert(id==17);return device_quiet_failure;}
-static int device_drain(void *p,uint32_t id) {(void)p;assert(id==17);return 0;}
-static int device_resume(void *p,uint32_t id) {(void)p;assert(id==17);return 0;}
+static int device_quiet(void *p,uint32_t id) {(void)p;assert(id==17 || id==18);return device_quiet_failure;}
+static int device_drain(void *p,uint32_t id) {(void)p;assert(id==17 || id==18);return 0;}
+static int device_resume(void *p,uint32_t id) {(void)p;assert(id==17 || id==18);return 0;}
 static int blob_create(const NbCreateArgs *a) {
     assert(a->ctx_id==17 && a->res_handle==9 && a->size==4096 && a->num_iovs==1);
     assert(a->iovecs[0].iov_base==machine.ram+0x90000 && a->iovecs[0].iov_len==4096);
@@ -168,12 +179,16 @@ static int device_install(void *p,uint64_t o,void *base,uint64_t n,uint32_t info
     (void)p;(void)o;(void)base;(void)n;(void)info;return -1;
 }
 static int device_remove(void *p,uint64_t o,uint64_t n) {(void)p;(void)o;(void)n;return -1;}
+static int present_blob(void *p,const LintelGpuScanout *s,const uint8_t *pixels,uint64_t size) {
+    (void)p;(void)s;(void)pixels;(void)size;return 0;
+}
 /* Fake native exports: the production binding/runtime are real; this test
  * deliberately does not initialize DXMT, Metal or a GPU. */
 static struct virgl_renderer_callbacks *native_callbacks;
 static void *native_cookie;
 static int native_init_fail,native_inline;
 static unsigned native_initializations,native_cleanups;
+static unsigned native_suspend_calls,native_drain_calls,native_resume_calls;
 int virgl_renderer_init(void *cookie,int flags,struct virgl_renderer_callbacks *callbacks) {
     const int want=VIRGL_RENDERER_NO_VIRGL|VIRGL_RENDERER_NEPTUNE|VIRGL_RENDERER_RENDER_SERVER|VIRGL_RENDERER_USE_EXTERNAL_BLOB;
     assert(flags==want && callbacks && callbacks->version==3 && callbacks->write_context_fence);
@@ -184,7 +199,10 @@ void virgl_renderer_cleanup(void *cookie) {assert(native_callbacks && cookie==na
 void virgl_renderer_get_cap_set(uint32_t i,uint32_t *v,uint32_t *n) {npt_cap(i,v,n);}
 void virgl_renderer_fill_caps(uint32_t i,uint32_t v,void *p) {npt_fill(i,v,p);}
 int virgl_renderer_context_create_with_flags(uint32_t i,uint32_t f,uint32_t n,const char *p) {return npt_create(i,f,n,p);}
-void virgl_renderer_context_destroy(uint32_t i) {device_destroy(i);}
+void virgl_renderer_context_destroy(uint32_t i) {assert(i==17 || i==18);device_destroys++;}
+int virgl_renderer_context_suspend(uint32_t i) {native_suspend_calls++;return device_quiet(NULL,i);}
+int virgl_renderer_context_drain(uint32_t i) {native_drain_calls++;return device_drain(NULL,i);}
+int virgl_renderer_context_resume(uint32_t i) {native_resume_calls++;return device_resume(NULL,i);}
 int virgl_renderer_submit_cmd(void *p,int i,int n) {return npt_submit(p,i,n);}
 int virgl_renderer_context_create_fence(uint32_t i,uint32_t f,uint32_t r,uint64_t c) {
     int rc=npt_fence(i,f,r,c);
@@ -212,16 +230,26 @@ static LintelDeviceControl *setup_device(void) {
         .drain_context=device_drain,.resume_context=device_resume};LintelDeviceControl *device=NULL;
     assert(!lintel_device_open(&device,&bridge,&blobs,&memory,&host));
     assert(!lintel_vgpu_bind_device_for_bringup(gpu,device));
+    assert(v->features==HV_VIRTIO_F_VERSION_1 && v->config[12]==0);
     memset(&test_aperture,0,sizeof test_aperture);
     assert(!lintel_aperture_init(&test_aperture,4096));
     assert(!lintel_vgpu_attach_aperture_for_bringup(gpu,&test_aperture));
+    assert(lintel_vgpu_enable_neptune_for_bringup(gpu)==0);
+    assert(lintel_vgpu_enable_neptune_for_bringup(gpu)<0);
     assert(lintel_vgpu_attach_aperture_for_bringup(gpu,&test_aperture)<0);
     assert(v->pci.bar_size[2]==4096 && v->pci.bar64[2]);
     assert(v->pci.config[0x71]==0x84 && v->pci.config[0x84]==9 &&
            v->pci.config[0x86]==24 && v->pci.config[0x87]==8 &&
            v->pci.config[0x88]==2 && v->pci.config[0x89]==1);
-    assert(v->features==HV_VIRTIO_F_VERSION_1 && v->config[12]==0);
+    assert(v->features==(HV_VIRTIO_F_VERSION_1|HV_VIRTIO_GPU_F_VIRGL|
+                         HV_VIRTIO_GPU_F_RESOURCE_BLOB|HV_VIRTIO_GPU_F_CONTEXT_INIT));
+    assert(v->config[12]==1); /* only Neptune is available from this backend */
     queue(0,8);queue(1,8);mmio(0x14,15,1);
+    begin(0x108);w32(0x10018,0);assert(issue(32,40)==0x1102);
+    assert(last_written(0)==40 && r32(0x40018)==7 && r32(0x4001c)==1 && r32(0x40020)==16);cases++;
+    begin(0x108);w32(0x10018,1);assert(issue(32,40)==0x1205);cases++;
+    begin(0x109);w32(0x10018,7);w32(0x1001c,1);assert(issue(32,40)==0x1103);
+    assert(last_written(0)==40 && machine.ram[0x40018]==0x62);cases++;
     begin(0x200);w32(0x10010,17);w32(0x10018,4);w32(0x1001c,7);memcpy(machine.ram+0x10020,"test",4);
     assert(issue(96,24)==0x1100);return device;
 }
@@ -436,8 +464,7 @@ int main(void) {
     LintelGpuAperture native_aperture={0};LintelBlobWindow window={0};NbMemory native_memory={0};
     assert(!lintel_aperture_init(&native_aperture,4096));
     assert(!lintel_blob_window_memory(&window,&native_aperture,NULL,device_pin,device_unpin,&native_memory));
-    LintelDeviceHost native_host={.opaque=NULL,.suspend_context=device_quiet,
-        .drain_context=device_drain,.resume_context=device_resume};LintelVirglRuntime *runtime=NULL,*second=NULL;
+    LintelDeviceHost native_host={.opaque=NULL,.present_blob=present_blob};LintelVirglRuntime *runtime=NULL,*second=NULL;
     const char *good=getenv("LINTEL_TEST_DXMT_GOOD"),*bad=getenv("LINTEL_TEST_DXMT_BAD");assert(good && bad);
     assert(!setenv("NPT_BACKEND","wrong",1) && !setenv("NPT_D3D11_LIBRARY_PATH",good,1) && !setenv("NPT_DXGI_LIBRARY_PATH",good,1) && !setenv("NPT_D3D12_LIBRARY_PATH",good,1));
     assert(lintel_virgl_runtime_open(&runtime,gpu,&window,&native_memory,&native_aperture,&native_host,NULL,NULL)==-EINVAL && !runtime);
@@ -454,14 +481,25 @@ int main(void) {
     assert(lintel_virgl_runtime_open(&second,gpu,&window,&native_memory,&native_aperture,&native_host,NULL,NULL)==-EBUSY && !second);
     queue(0,8);queue(1,8);mmio(0x14,15,1);
     begin(0x200);w32(0x10010,17);w32(0x10018,4);w32(0x1001c,7);memcpy(machine.ram+0x10020,"test",4);
+    descriptor(0,0,0x10000,96,1,1);descriptor(0,1,0x40000,24,2,0);
+    uint16_t pre_notify=r16(v->q[0].used+2);available(0,0);
+    v->pci.bar_write(&v->pci,4,0x3000,0,2);
+    assert(r16(v->q[0].used+2)==pre_notify); /* no render work under PCI/dev lock */
+    lintel_vgpu_poll(gpu);
+    assert(r16(v->q[0].used+2)==(uint16_t)(pre_notify+1) && r32(0x40000)==0x1100);
+    begin(0x200);w32(0x10010,18);w32(0x10018,4);w32(0x1001c,7);memcpy(machine.ram+0x10020,"test",4);
     assert(issue(96,24)==0x1100);
     before=deferred_submit();assert(r16(0x4002)==before);
     assert(lintel_virgl_runtime_pump(runtime)==1 && r16(0x4002)==(uint16_t)(before+1));
+    begin(0x201);w32(0x10010,17);assert(issue(24,24)==0x1100);
+    assert(native_suspend_calls>=2 && native_drain_calls>=2 && native_resume_calls==1);
     assert(lintel_virgl_runtime_close(&runtime)<0 && runtime && !native_cleanups);
     device_quiet_failure=1;mmio(0x14,0,1);
     assert(v->reset_blocked && lintel_virgl_runtime_close(&runtime)<0 && runtime);
     device_quiet_failure=0;mmio(0x14,0,1);
-    assert(!lintel_virgl_runtime_close(&runtime) && !runtime && native_initializations==1 && native_cleanups==1);cases++;
+    assert(!lintel_virgl_runtime_close(&runtime) && !runtime && native_initializations==1 && native_cleanups==1);
+    assert(native_suspend_calls>=3 && native_drain_calls>=2 && native_resume_calls==1);
+    assert(pause_calls==resume_calls && pause_calls>0 && !test_dev_lock_depth);cases++;
     memset(&bus,0,sizeof bus);lintel_vgpu_destroy(gpu);gpu=NULL;free(machine.ram);
     lintel_neptune_close(&npt);
     printf("PASS: %u PCI/virtqueue/GPU integration cases; engine RAM lookup and bus IRQ edges stubbed\n",cases);

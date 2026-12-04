@@ -1,10 +1,12 @@
 #include "machine.h"
 
+#include <errno.h>
 #include <mach/mach_time.h>
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "mmu.h"
 #include "sysreg.h"
@@ -254,6 +256,70 @@ void hv_machine_kick_all(HvMachine *m) {
 void hv_machine_wake(HvMachine *m) {
     if (m->stats_interval) m->stats.kick_src[3]++;
     if (m->cpu) hv_cpu_wake(m->cpu);
+}
+
+static uint64_t monotonic_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+int hv_machine_pause_guest(HvMachine *m) {
+    if (!m || !hv_self || hv_self->m != m) return -EINVAL;
+    pthread_mutex_lock(&m->stw_mu);
+    if (m->stw_active || m->host_pause_owner) {
+        pthread_mutex_unlock(&m->stw_mu);
+        return -EBUSY;
+    }
+    m->host_pause_owner = hv_self;
+    __atomic_store_n(&m->stw_active, 1, __ATOMIC_SEQ_CST);
+    pthread_mutex_unlock(&m->stw_mu);
+
+    /* The caller is already outside guest execution in the owner-vCPU's
+       event loop. Every other running vCPU must reach stop_the_world and park
+       before GPU memory is read or renderer resources are changed. */
+    hv_machine_kick_all(m);
+    const uint64_t start = monotonic_ns();
+    for (uint32_t spins = 0;; spins++) {
+        int busy = 0;
+        for (int i = 0; i < m->ncpus; i++) {
+            HvCpu *cpu = m->cpus[i];
+            if (cpu && cpu != hv_self &&
+                __atomic_load_n(&cpu->pc_state->active, __ATOMIC_SEQ_CST)) {
+                busy = 1;
+                break;
+            }
+        }
+        if (!busy) return 0;
+        const uint64_t now = monotonic_ns();
+        if (start && now && now - start >= 5000000000ull) {
+            pthread_mutex_lock(&m->stw_mu);
+            if (m->host_pause_owner == hv_self) {
+                m->host_pause_owner = NULL;
+                __atomic_store_n(&m->stw_active, 0, __ATOMIC_SEQ_CST);
+                pthread_cond_broadcast(&m->stw_cv);
+            }
+            pthread_mutex_unlock(&m->stw_mu);
+            hv_machine_kick_all(m);
+            return -ETIMEDOUT;
+        }
+        if (spins > 100) sched_yield();
+    }
+}
+
+int hv_machine_resume_guest(HvMachine *m) {
+    if (!m || !hv_self || hv_self->m != m) return -EINVAL;
+    pthread_mutex_lock(&m->stw_mu);
+    if (m->host_pause_owner != hv_self || !m->stw_active) {
+        pthread_mutex_unlock(&m->stw_mu);
+        return -EPERM;
+    }
+    m->host_pause_owner = NULL;
+    __atomic_store_n(&m->stw_active, 0, __ATOMIC_SEQ_CST);
+    pthread_cond_broadcast(&m->stw_cv);
+    pthread_mutex_unlock(&m->stw_mu);
+    hv_machine_kick_all(m);
+    return 0;
 }
 
 void hv_machine_free(HvMachine *m) {

@@ -37,6 +37,9 @@ int lintel_vgpu_bind_neptune_for_bringup(LintelVGpu *,LintelNeptune *);
  * controller directly while attached. Bind before startup. Never mix with the
  * legacy 3D binding. */
 int lintel_vgpu_bind_device_for_bringup(LintelVGpu *,LintelDeviceControl *);
+/* Advertise VIRGL/blob/context-init only after the renderer is bound and the
+ * shared aperture is attached. Must run before VirtIO status/queues start. */
+int lintel_vgpu_enable_neptune_for_bringup(LintelVGpu *);
 /* Attach the SAME empty aperture used by the bound controller's blob window,
  * before guest enumeration. Experimental only: no production feature bits.
  * Owner must keep the window/aperture alive through unbind/destroy.
@@ -53,8 +56,9 @@ int lintel_vgpu_unbind_device(LintelVGpu *);
  * An attached controller prevents destruction; unbind it first. */
 void lintel_vgpu_destroy(LintelVGpu *gpu);
 HvVirtio *lintel_vgpu_transport(LintelVGpu *gpu);
-/* Bounded drain: call from the VM device event loop as well as queue notify,
- * so a guest cannot monopolize a vCPU by continually extending avail.idx. */
+/* Bounded drain. For the exclusive blob controller, queue notifications are
+ * deferred; call this from CPU 0's owner loop outside dev_mu. It parks all
+ * other guest vCPUs, then locks devices and services queues/reset/fences. */
 void lintel_vgpu_poll(LintelVGpu *gpu);
 /* Fail closed after lost async completion. Retains queues/resources until
  * a successful guest reset; callable only while the frontend is alive. */

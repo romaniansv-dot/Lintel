@@ -1,0 +1,325 @@
+name: Experimental Windows ARM64 3D GPU unsigned IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [work/guest-3d-continuation, work/failure-aware-gpu-transport]
+    paths:
+      - 'windows/**'
+      - 'ci/ios-neptune/**'
+      - '.github/workflows/ios-gpu-bringup.yml'
+  pull_request:
+    paths:
+      - 'windows/**'
+      - 'ci/ios-neptune/**'
+      - '.github/workflows/ios-gpu-bringup.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ios-gpu-bringup-${{ github.head_ref || github.ref }}
+  cancel-in-progress: false
+jobs:
+  windows-guest-driver:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      # Match the pinned upstream CI workarounds for its runner's WDK tools.
+      # This is a development test-signed package, never a release signature.
+      SkipPackageVerification: 'true'
+      ApiValidator_Enable: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: romaniansv-dot/Lintel
+          ref: a8852a93432aae0f4aa2118191842972d1ef1758
+          path: gpu-driver-support
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: utmapp/build-viogpu3d
+          ref: 51c5c4e040a1148e751ef62310533a1d9a79a315
+          path: _deps/build-viogpu3d
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: utmapp/viogpu-wddm
+          ref: d25bb08c4a9cfb034f4db9ea9e2982a8be02e86b
+          path: _deps/viogpu-wddm
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: utmapp/mesa
+          ref: 68b837cda82b83e4778f60dc40b471b0545ea9c3
+          path: _deps/mesa
+          persist-credentials: false
+      - name: Verify pinned source checkouts
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pins = @{
+            'build-viogpu3d' = '51c5c4e040a1148e751ef62310533a1d9a79a315'
+            'viogpu-wddm' = 'd25bb08c4a9cfb034f4db9ea9e2982a8be02e86b'
+            'mesa' = '68b837cda82b83e4778f60dc40b471b0545ea9c3'
+          }
+          foreach ($name in $pins.Keys) {
+            $head = git -C "_deps/$name" rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $head -ne $pins[$name]) { throw "Wrong source: $name" }
+          }
+          Copy-Item gpu-driver-support/windows/experimental/neptune/windows-driver `
+            windows/experimental/neptune/windows-driver -Recurse -Force
+          $tokens = $null; $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $PWD 'windows/experimental/neptune/windows-driver/validate-package.ps1'),
+            [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count) { throw ($errors | Out-String) }
+      - name: Build actual Windows ARM64 WDDM and Neptune UMD
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $global:LASTEXITCODE = 0
+          & ./_deps/build-viogpu3d/build.ps1 -Target all -Arch arm64 -Os Win11 -Sign test `
+            -KmdSource (Join-Path $PWD '_deps/viogpu-wddm') `
+            -UmdSource (Join-Path $PWD '_deps/mesa')
+          if (-not $? -or $global:LASTEXITCODE -ne 0) { throw "Driver build failed: $global:LASTEXITCODE" }
+      - name: Validate and upload development guest driver
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $PWD '_deps/build-viogpu3d/out/Win11'
+          & ./windows/experimental/neptune/windows-driver/validate-package.ps1 `
+            -Package (Join-Path $out 'viogpu3d-arm64') `
+            -Manifest (Join-Path $out 'viogpu3d-arm64.json') `
+            -Certificate (Join-Path $PWD '_deps/viogpu-wddm/build/VirtIOTestCert.cer') `
+            -Report (Join-Path $out 'lintel-validation.json')
+          Copy-Item _deps/viogpu-wddm/build/VirtIOTestCert.cer $out
+          Copy-Item _deps/viogpu-wddm/LICENSE (Join-Path $out 'viogpu-wddm-LICENSE')
+          Copy-Item _deps/mesa/LICENSE (Join-Path $out 'mesa-LICENSE') -ErrorAction SilentlyContinue
+          Copy-Item _deps/mesa/licenses (Join-Path $out 'mesa-licenses') -Recurse -ErrorAction SilentlyContinue
+          @'
+          Lintel experimental Windows 11 ARM64 Neptune GPU driver
+
+          Contains the native ARM64 WDDM kernel driver and Mesa Neptune user-mode
+          driver, built from pinned upstream sources and test-signed with the public
+          upstream development certificate. This is only for a disposable Windows
+          test VM. Never install the certificate or driver on a physical host, a
+          primary Windows installation, or a production guest.
+
+          Host build: the matching Lintel iPhone app is supplied as a separate,
+          unsigned IPA artifact. This workflow does not install the driver or alter
+          guest boot settings. On a disposable Windows ARM64 VM, after taking a
+          snapshot, follow the upstream test-signing steps:
+
+          1. Enable test signing with `bcdedit /set testsigning on`; if Secure Boot
+             policy blocks it, stop and use an appropriate disposable test VM.
+          2. Trust `VirtIOTestCert.cer` in the guest's machine Root and
+             TrustedPublisher stores, then reboot.
+          3. In an elevated prompt, run `pnputil /add-driver viogpu3d.inf /install`.
+          4. Verify the adapter starts and run a hardware-only D3D11 draw/readback
+             probe. WARP/software rendering does not count as GPU success.
+
+          The IPA build conditionally exposes the VirtIO GPU 3D features only when
+          DXMT/Neptune startup and ABI checks succeed. Neither successful package
+          builds nor driver installation prove GPU execution. Physical iPhone/iPad
+          rendering and Metal capture have not been performed.
+
+          Pinned KMD: utmapp/viogpu-wddm d25bb08c4a9cfb034f4db9ea9e2982a8be02e86b
+          Pinned UMD: utmapp/mesa 68b837cda82b83e4778f60dc40b471b0545ea9c3
+          Pinned build: utmapp/build-viogpu3d 51c5c4e040a1148e751ef62310533a1d9a79a315
+          '@ | Set-Content -Encoding utf8 (Join-Path $out 'LINTEL-README.txt')
+          $sources = [ordered]@{
+            lintel = $env:GITHUB_SHA
+            kmd = 'd25bb08c4a9cfb034f4db9ea9e2982a8be02e86b'
+            mesa = '68b837cda82b83e4778f60dc40b471b0545ea9c3'
+            build = '51c5c4e040a1148e751ef62310533a1d9a79a315'
+            target = 'Windows 11 native ARM64 only'
+            signature = 'Public upstream test certificate; NOT production signing'
+            hardware_execution_verified = $false
+            lintel_guest_3d_verified = $false
+          }
+          $sources | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $out 'lintel-sources.json')
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Lintel-Windows11-ARM64-Neptune-driver-test-signed-${{ github.run_number }}
+          path: _deps/build-viogpu3d/out/Win11
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: Lintel-Windows11-ARM64-driver-build-failure-${{ github.run_number }}
+          path: |
+            _deps/viogpu-wddm/build_*.log
+            _deps/build-viogpu3d/build/umd/arm64/meson-logs
+          if-no-files-found: ignore
+          retention-days: 7
+  unsigned-ipa:
+    runs-on: macos-26-intel
+    timeout-minutes: 240
+    env:
+      JOBS: '3'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Reuse the independently built and pinned DXMT recipe, patches, and
+      # verification tools without carrying a duplicate of that code here.
+      - uses: actions/checkout@v4
+        with:
+          repository: romaniansv-dot/Lintel
+          ref: 29d36232c1674598ba306ccf338a1e8aa3a68f8b
+          path: gpu-build-support
+          persist-credentials: false
+      - name: Pinned DXMT source
+        uses: actions/checkout@v4
+        with:
+          repository: utmapp/dxmt
+          ref: 1fe2e752c98207518a99c9322482f63ebb9f0232
+          path: upstream-dxmt
+          persist-credentials: false
+      - name: Pinned DirectX headers
+        uses: actions/checkout@v4
+        with:
+          repository: misyltoad/mingw-directx-headers
+          ref: 9df86f2341616ef1888ae59919feaa6d4fad693d
+          path: upstream-dxmt/include/native/directx
+          persist-credentials: false
+      - name: Pinned DXMT directx-native source
+        uses: actions/checkout@v4
+        with:
+          repository: osy/directx-native
+          ref: 942bd55dc51c06ec6b905bbf64ebab8e913aed43
+          path: upstream-dxmt/subprojects/directx-native
+          persist-credentials: false
+      - name: Pinned LLVM 15 source
+        uses: actions/checkout@v4
+        with:
+          repository: llvm/llvm-project
+          ref: 8dfdcc7b7bf66834a761bd8de445840ef68e4d1a
+          path: upstream-llvm
+          persist-credentials: false
+      - name: Pinned Neptune renderer
+        uses: actions/checkout@v4
+        with:
+          repository: utmapp/virglrenderer
+          ref: dd0652b13e589c4c124ea79123a3adcd85173f4f
+          path: upstream-virgl
+          persist-credentials: false
+      - name: Pinned static libepoxy
+        uses: actions/checkout@v4
+        with:
+          repository: utmapp/libepoxy
+          ref: bf98587477fe68d07b93319ece7b40a7d0e2eabe
+          path: upstream-epoxy
+          persist-credentials: false
+      - name: Pinned renderer directx-native headers
+        uses: actions/checkout@v4
+        with:
+          repository: osy/directx-native
+          ref: 942bd55dc51c06ec6b905bbf64ebab8e913aed43
+          path: upstream-virgl/subprojects/directx-native
+          persist-credentials: false
+      - name: Toolchain and source checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp -R gpu-build-support/ci/ios-dxmt ci/ios-dxmt
+          python3 -m venv build-tools
+          build-tools/bin/pip install meson==1.10.0 ninja==1.13.0 cmake==3.31.6 PyYAML==6.0.3
+          echo "$PWD/build-tools/bin" >> "$GITHUB_PATH"
+          for tool in xcodegen pkg-config autoconf automake libtool; do
+            brew list "$tool" >/dev/null 2>&1 || brew install "$tool"
+          done
+          mkdir -p build/ios-gpu/logs
+          python3 ci/ios-dxmt/check-pins.py
+          python3 -m unittest discover -s ci/ios-dxmt -p 'test_*.py' -v
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          if ! xcrun --sdk iphoneos metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun --sdk iphoneos metal --version
+          fi
+          python3 windows/scripts/prepare_download_catalog.py
+          bash windows/scripts/build_ios_deps.sh
+      - name: Restore iOS target LLVM archives
+        id: llvm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/ios-dxmt/llvm-ios
+          key: llvm15-iphone-arm64-v1-${{ runner.os }}-${{ hashFiles('ci/ios-dxmt/build-llvm.sh', 'ci/ios-dxmt/pins.json') }}
+      - name: Build LLVM host tablegen and target libraries
+        if: steps.llvm-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: bash ci/ios-dxmt/build-llvm.sh 2>&1 | tee build/ios-gpu/logs/llvm.txt
+      - name: Cache completed iOS LLVM archives
+        if: steps.llvm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/ios-dxmt/llvm-ios
+          key: ${{ steps.llvm-cache.outputs.cache-primary-key }}
+      - name: Build and verify native iPhone DXMT
+        shell: bash
+        run: bash ci/ios-dxmt/build-backend.sh 2>&1 | tee build/ios-gpu/logs/dxmt.txt
+      - name: Build and verify native iPhone Neptune renderer
+        shell: bash
+        run: bash ci/ios-neptune/build.sh 2>&1 | tee build/ios-gpu/logs/neptune.txt
+      - name: Stage native libraries and build the Lintel app
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p windows/ios/deps/lib windows/ios/deps/include
+          cp build/ios-neptune/package/lib/libvirglrenderer.1.dylib windows/ios/deps/lib/
+          ln -sf libvirglrenderer.1.dylib windows/ios/deps/lib/libvirglrenderer.dylib
+          mkdir -p windows/ios/deps/include/virgl windows/ios/deps/include/directx-native
+          cp -R build/ios-neptune/package/include/virgl/. windows/ios/deps/include/virgl/
+          cp -R build/ios-neptune/package/include/directx-native/. windows/ios/deps/include/directx-native/
+          cp build/ios-dxmt/install/lib/libdxmt-native.dylib windows/ios/deps/lib/
+          make -C windows ios-lib
+          xcodegen generate --spec windows/ios/project.yml
+          xcodebuild -project windows/ios/Lintel.xcodeproj -scheme Lintel \
+            -configuration Release -sdk iphoneos \
+            -derivedDataPath windows/build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          APP=windows/build/DerivedData/Build/Products/Release-iphoneos/Lintel.app
+          test -d "$APP"
+          mkdir -p "$APP/Frameworks"
+          cp windows/ios/deps/lib/libvirglrenderer.1.dylib "$APP/Frameworks/"
+          cp windows/ios/deps/lib/libdxmt-native.dylib "$APP/Frameworks/"
+          otool -L "$APP/Lintel" | tee build/ios-gpu/logs/app-dependencies.txt
+          grep -F '@rpath/libvirglrenderer.1.dylib' build/ios-gpu/logs/app-dependencies.txt
+          test -s "$APP/Frameworks/libvirglrenderer.1.dylib"
+          test -s "$APP/Frameworks/libdxmt-native.dylib"
+          file "$APP/Lintel" "$APP/Frameworks/"*.dylib | tee build/ios-gpu/logs/macho.txt
+          mkdir -p windows/build/Payload
+          cp -R "$APP" windows/build/Payload/
+          (cd windows/build && zip -qr Lintel-windows-arm64-3d-unsigned.ipa Payload)
+          test -s windows/build/Lintel-windows-arm64-3d-unsigned.ipa
+          unzip -t windows/build/Lintel-windows-arm64-3d-unsigned.ipa
+          unzip -l windows/build/Lintel-windows-arm64-3d-unsigned.ipa | \
+            grep -E 'Payload/Lintel.app/Frameworks/lib(dxmt-native|virglrenderer.1).dylib'
+          shasum -a 256 windows/build/Lintel-windows-arm64-3d-unsigned.ipa \
+            | tee build/ios-gpu/logs/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Lintel-windows-arm64-3d-unsigned-${{ github.run_number }}
+          path: |
+            windows/build/Lintel-windows-arm64-3d-unsigned.ipa
+            build/ios-gpu/logs/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Lintel-windows-arm64-3d-build-logs-${{ github.run_number }}
+          path: |
+            build/ios-gpu/logs
+            build/ios-neptune/epoxy/meson-logs
+            build/ios-neptune/renderer/meson-logs
+            build/ios-dxmt/dxmt/meson-logs
+            build/ios-dxmt/llvm-target/CMakeFiles/CMakeConfigureLog.yaml
+            windows/work/ios_deps_build/*.log
+          if-no-files-found: ignore
+          retention-days: 14

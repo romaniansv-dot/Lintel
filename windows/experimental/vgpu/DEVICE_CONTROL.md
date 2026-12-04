@@ -1,8 +1,10 @@
 # Unified experimental Neptune device controller
 
-Prerequisite only; no production registration, advertised 3D feature bits,
-hardware draw or performance claim. An experimental, opt-in host-visible PCI
-BAR is available for bring-up; it is not registered on the production board.
+Experimental integration contract: an iOS VM build conditionally registers
+this controller and advertises 3D only after DXMT/Neptune initialization,
+aperture attachment, and quiescence setup succeed. No hardware draw or
+performance claim is made. The host-visible PCI BAR is used only by that
+experimental bring-up path.
 `device_control.c` composes
 actual `NbStore`, `LintelNeptune`, `LintelNptControl` and caller-provided memory
 callbacks. An opt-in experimental transport binding now connects this controller to the
@@ -35,8 +37,10 @@ VirtIO queue frontend, without enabling production or advertising capabilities.
   Waiting for one context while another can still submit against shared blobs
   is insufficient. Both suspend and drain must be idempotent for reset retry.
   Callbacks must be queued, never re-enter the controller. A Neptune CPU ring
-  fence or an idle vCPU is NOT GPU proof. No production implementation of these
-  callbacks is supplied here.
+  fence or an idle vCPU is NOT GPU proof. The iOS runtime connects suspend to
+  Neptune's worker/ring gate and drain to DXMT's immediate-context wait; the
+  latter still does not report failed Metal work or prove physical-device
+  execution.
 - Cleanup conservatively quiesces ALL live contexts before detach, unmap,
   unref, context destruction and reset (foreign context attachments are possible).
   Mapping also quiesces first because a failed map may need unmap rollback.
@@ -88,7 +92,7 @@ real backend quiescence remain unsolved.
 
 ## Native runtime binding
 
-`lintel_device_open_virgl` binds both controller API tables to the same real virglrenderer namespace. `lintel_virgl_runtime_open` checks the pinned directx-native ABI and required DXMT exports, initializes Neptune in a virglrenderer build configured for in-process server and worker threads, owns a bounded callback mailbox, binds the controller and attaches the same blob-window aperture. It does not provide the required real suspend/drain/resume callbacks or instantiate the production GPU. It does not mutate backend environment variables; the caller must set the D3D11, DXGI and D3D12 paths to the same signed D3D11-only DXMT image before any capset query. Override variables are rejected.
+`lintel_device_open_virgl` binds both controller API tables to the same real virglrenderer namespace. `lintel_virgl_runtime_open` checks the pinned directx-native ABI and required DXMT exports, initializes Neptune in a virglrenderer build configured for in-process server and worker threads, owns a bounded callback mailbox, binds the controller and attaches the same blob-window aperture. Its patched virglrenderer hooks suspend Neptune ring/async-create producers and drain every registered D3D11 immediate context through DXMT before resuming them. In the experimental iOS startup path, GPU queue servicing is deferred to CPU 0's owner loop, which pauses other guest vCPUs before servicing the device. The caller must set the D3D11, DXGI and D3D12 paths to the same D3D11-only DXMT image before any capset query. Override variables are rejected.
 
 Native callback wake functions must only signal the owner loop; `lintel_virgl_runtime_pump` forwards them without reentrant device locking. The mailbox and native cookie stay alive through renderer cleanup. Overflow permanently poisons that mailbox and requests reset; no successful completion is invented. Close requires stopped guest I/O and a successful reset; failed cleanup preserves the runtime for retry. The real public headers are compile-checked, but the automated lifecycle test substitutes fake renderer exports and a fake backend library. Neither initialization nor a CPU timeline is evidence of a physical GPU draw. The pinned proxy can force-retire pending fences after a server disconnect without reporting an error through this callback. Device-loss reporting and failure propagation must be implemented before these callbacks can safely represent guest-visible successful completion in production.
 

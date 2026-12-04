@@ -1,0 +1,609 @@
+diff --git a/src/neptune/npt_context.c b/src/neptune/npt_context.c
+index eec0f73..5dec8f6 100644
+--- a/src/neptune/npt_context.c
++++ b/src/neptune/npt_context.c
+@@ -13,6 +13,9 @@
+ #ifndef _WIN32
+ #include <sys/mman.h>
+ #endif
++#ifdef HAVE_DLFCN_H
++#include <dlfcn.h>
++#endif
+ 
+ #include "npt_com.h"
+ #include "npt_dispatch.h"
+@@ -20,6 +23,7 @@
+ #include "npt_feedback.h"
+ #include "npt_heap12.h"
+ #include "npt_hostmem.h"
++#include "npt_library.h"
+ #include "npt_overrides.h"
+ #include "npt_profile.h"
+ #include "npt_queue.h"
+@@ -593,6 +597,11 @@ npt_async_create_worker(void *arg)
+    for (;;) {
+       if (ctx->async_create.stop)
+          break;
++      if (atomic_load_explicit(&ctx->suspend_requested,
++                               memory_order_acquire)) {
++         cnd_wait(&ctx->async_create.cond, &ctx->object_mutex);
++         continue;
++      }
+       if (list_is_empty(&ctx->async_create.queue)) {
+          cnd_wait(&ctx->async_create.cond, &ctx->object_mutex);
+          continue;
+@@ -602,9 +611,19 @@ npt_async_create_worker(void *arg)
+                           head);
+       list_del(&job->head);
+       job->started = true;
++      ctx->async_create.active_jobs++;
++      atomic_fetch_add_explicit(&ctx->async_active_jobs, 1,
++                                memory_order_acq_rel);
+       mtx_unlock(&ctx->object_mutex);
+       npt_async_create_execute(ctx, job);
++      atomic_fetch_sub_explicit(&ctx->async_active_jobs, 1,
++                                memory_order_acq_rel);
++      mtx_lock(&ctx->suspend_mutex);
++      cnd_broadcast(&ctx->suspend_cond);
++      mtx_unlock(&ctx->suspend_mutex);
+       mtx_lock(&ctx->object_mutex);
++      assert(ctx->async_create.active_jobs > 0);
++      ctx->async_create.active_jobs--;
+    }
+    mtx_unlock(&ctx->object_mutex);
+    return 0;
+@@ -701,6 +720,13 @@ npt_context_await_object_locked(struct npt_context *ctx, uint64_t id)
+                  waited_ns / 1000000);
+          return NULL;
+       }
++      if (self && atomic_load_explicit(&ctx->suspend_requested,
++                                       memory_order_acquire)) {
++         mtx_unlock(&ctx->object_mutex);
++         npt_context_suspend_point(ctx, (struct npt_ring *)self);
++         mtx_lock(&ctx->object_mutex);
++         continue;
++      }
+       npt_cnd_wait_rel_ns(&ctx->object_cond, &ctx->object_mutex, slice_ns);
+       waited_ns += slice_ns;
+    }
+@@ -1134,6 +1160,13 @@ npt_context_create(uint32_t ctx_id,
+ 
+    list_inithead(&ctx->rings);
+ 
++   if (mtx_init(&ctx->suspend_mutex, mtx_plain) != thrd_success)
++      goto err_suspend_mutex;
++   if (cnd_init(&ctx->suspend_cond) != thrd_success)
++      goto err_suspend_cond;
++   atomic_init(&ctx->suspend_requested, false);
++   atomic_init(&ctx->async_active_jobs, 0);
++
+    if (mtx_init(&ctx->wait_ring.mutex, mtx_plain) != thrd_success)
+       goto err_wait_ring_mutex;
+ 
+@@ -1244,6 +1277,10 @@ err_resource_mutex:
+ err_wait_ring_cond:
+    mtx_destroy(&ctx->wait_ring.mutex);
+ err_wait_ring_mutex:
++   cnd_destroy(&ctx->suspend_cond);
++err_suspend_cond:
++   mtx_destroy(&ctx->suspend_mutex);
++err_suspend_mutex:
+    cnd_destroy(&ctx->ring_cond);
+ err_ring_cond:
+    mtx_destroy(&ctx->ring_mutex);
+@@ -1525,6 +1562,191 @@ npt_context_ring_monitor_fini(struct npt_context *ctx)
+    mtx_destroy(&ctx->ring_monitor.mutex);
+ }
+ 
++void
++npt_context_suspend_point(struct npt_context *ctx, struct npt_ring *ring)
++{
++   if (!ctx || !atomic_load_explicit(&ctx->suspend_requested,
++                                     memory_order_acquire))
++      return;
++   mtx_lock(&ctx->suspend_mutex);
++   if (atomic_load_explicit(&ctx->suspend_requested, memory_order_acquire)) {
++      if (ring)
++         atomic_store_explicit(&ring->suspended, true, memory_order_release);
++      cnd_broadcast(&ctx->suspend_cond);
++      while (atomic_load_explicit(&ctx->suspend_requested,
++                                  memory_order_acquire) &&
++             (!ring || atomic_load_explicit(&ring->started,
++                                            memory_order_acquire)))
++         cnd_wait(&ctx->suspend_cond, &ctx->suspend_mutex);
++      if (ring)
++         atomic_store_explicit(&ring->suspended, false, memory_order_release);
++      cnd_broadcast(&ctx->suspend_cond);
++   }
++   mtx_unlock(&ctx->suspend_mutex);
++}
++
++bool
++npt_context_suspend(struct npt_context *ctx)
++{
++   if (!ctx || npt_ring_current())
++      return false;
++   atomic_store_explicit(&ctx->suspend_requested, true, memory_order_release);
++
++   /* Wake every blocking producer. The guest must already be stopped by the
++    * embedder, so no new ring or async-create work can be published. */
++   mtx_lock(&ctx->ring_mutex);
++   list_for_each_entry(struct npt_ring, ring, &ctx->rings, head)
++      npt_ring_wake(ring);
++   mtx_unlock(&ctx->ring_mutex);
++   mtx_lock(&ctx->wait_ring.mutex);
++   cnd_broadcast(&ctx->wait_ring.cond);
++   mtx_unlock(&ctx->wait_ring.mutex);
++   mtx_lock(&ctx->object_mutex);
++   cnd_broadcast(&ctx->async_create.cond);
++   cnd_broadcast(&ctx->object_cond);
++   mtx_unlock(&ctx->object_mutex);
++
++   uint64_t timed_out_ns = 0;
++   for (;;) {
++      bool quiet = true;
++      mtx_lock(&ctx->ring_mutex);
++      list_for_each_entry(struct npt_ring, ring, &ctx->rings, head) {
++         if (atomic_load_explicit(&ring->started, memory_order_acquire) &&
++             !atomic_load_explicit(&ring->thread_exited, memory_order_acquire) &&
++             !atomic_load_explicit(&ring->suspended, memory_order_acquire)) {
++            quiet = false;
++            break;
++         }
++      }
++      mtx_unlock(&ctx->ring_mutex);
++      if (atomic_load_explicit(&ctx->async_active_jobs, memory_order_acquire))
++         quiet = false;
++      if (quiet)
++         return true;
++
++      mtx_lock(&ctx->suspend_mutex);
++      int ret = npt_cnd_wait_rel_ns(&ctx->suspend_cond,
++                                    &ctx->suspend_mutex, 10ull * 1000 * 1000);
++      mtx_unlock(&ctx->suspend_mutex);
++      if (ret == thrd_timeout) {
++         timed_out_ns += 10ull * 1000 * 1000;
++         if (timed_out_ns >= 5000ull * 1000 * 1000) {
++            npt_log("context %u: timed out suspending renderer producers",
++                    ctx->ctx_id);
++            return false; /* remain latched; caller must reset/retry */
++         }
++      }
++   }
++}
++
++void
++npt_context_resume(struct npt_context *ctx)
++{
++   if (!ctx)
++      return;
++   mtx_lock(&ctx->suspend_mutex);
++   atomic_store_explicit(&ctx->suspend_requested, false, memory_order_release);
++   cnd_broadcast(&ctx->suspend_cond);
++   mtx_unlock(&ctx->suspend_mutex);
++
++   mtx_lock(&ctx->object_mutex);
++   cnd_broadcast(&ctx->async_create.cond);
++   mtx_unlock(&ctx->object_mutex);
++   mtx_lock(&ctx->ring_mutex);
++   list_for_each_entry(struct npt_ring, ring, &ctx->rings, head)
++      npt_ring_wake(ring);
++   mtx_unlock(&ctx->ring_mutex);
++   mtx_lock(&ctx->wait_ring.mutex);
++   cnd_broadcast(&ctx->wait_ring.cond);
++   mtx_unlock(&ctx->wait_ring.mutex);
++}
++
++int
++npt_context_drain_gpu(struct npt_context *ctx)
++{
++   if (!ctx || !atomic_load_explicit(&ctx->suspend_requested,
++                                     memory_order_acquire))
++      return -EINVAL;
++#if !defined(HAVE_DLFCN_H)
++   return -ENOTSUP;
++#else
++   struct npt_d3d_library *lib = npt_renderer_get_library();
++   if (!lib || lib->backend != NPT_BACKEND_DXMT || !lib->d3d11_module)
++      return -ENOTSUP;
++   union {
++      void *p;
++      int32_t (*f)(void *);
++   } wait_idle = { .p = dlsym(lib->d3d11_module, "dxmt_d3d11_wait_idle") };
++   if (!wait_idle.p)
++      return -ENOTSUP;
++
++   void **devices = NULL;
++   void **identities = NULL;
++   size_t count = 0, capacity = 0;
++   int result = 0;
++   mtx_lock(&ctx->object_mutex);
++   hash_table_foreach(ctx->object_table, entry) {
++      struct npt_object *obj = entry->data;
++      if (!obj->host_ptr || obj->pending ||
++          !npt_object_type_has_ancestor(obj->type,
++                                        NPT_OBJECT_TYPE_ID3D11DEVICE))
++         continue;
++      bool duplicate = false;
++      for (size_t i = 0; i < count; i++)
++         if (identities[i] == obj->identity) {
++            duplicate = true;
++            break;
++         }
++      if (duplicate)
++         continue;
++      if (count == capacity) {
++         size_t next = capacity ? capacity * 2 : 4;
++         void **new_devices = realloc(devices, next * sizeof(*devices));
++         if (!new_devices) {
++            result = -ENOMEM;
++            break;
++         }
++         devices = new_devices;
++         void **new_identities =
++            realloc(identities, next * sizeof(*identities));
++         if (!new_identities) {
++            result = -ENOMEM;
++            break;
++         }
++         identities = new_identities;
++         capacity = next;
++      }
++      npt_com_add_ref(obj->host_ptr);
++      devices[count] = obj->host_ptr;
++      identities[count] = obj->identity;
++      count++;
++   }
++   mtx_unlock(&ctx->object_mutex);
++
++   for (size_t i = 0; i < count; i++) {
++      ID3D11DeviceContext *immediate = NULL;
++      PFN_ID3D11Device_GetImmediateContext get_immediate =
++         NPT_COM_VTBL_FUNC(PFN_ID3D11Device_GetImmediateContext,
++                           npt_com_vtable(devices[i]),
++                           NPT_VTBL_ID3D11Device_GetImmediateContext);
++      get_immediate(devices[i], &immediate);
++      if (!immediate) {
++         if (!result)
++            result = -EIO;
++      } else {
++         int32_t hr = wait_idle.f(immediate);
++         if (hr < 0 && !result)
++            result = (int)hr;
++         npt_com_release(immediate);
++      }
++      npt_com_release(devices[i]);
++   }
++   free(identities);
++   free(devices);
++   return result;
++#endif
++}
++
+ bool
+ npt_context_wait_ring_seqno(struct npt_context *ctx,
+                             struct npt_ring *ring,
+@@ -1541,6 +1763,13 @@ npt_context_wait_ring_seqno(struct npt_context *ctx,
+    ctx->wait_ring.seqno = ring_seqno;
+    while (!ctx->cs_fatal_error && ok &&
+           !npt_seqno_ge(npt_ring_load_head(ring), ring_seqno)) {
++      if (atomic_load_explicit(&ctx->suspend_requested,
++                               memory_order_acquire)) {
++         mtx_unlock(&ctx->wait_ring.mutex);
++         npt_context_suspend_point(ctx, npt_ring_current());
++         mtx_lock(&ctx->wait_ring.mutex);
++         continue;
++      }
+       ok = cnd_wait(&ctx->wait_ring.cond, &ctx->wait_ring.mutex) ==
+            thrd_success;
+    }
+diff --git a/src/neptune/npt_context.h b/src/neptune/npt_context.h
+index 86b0f00..6c143a0 100644
+--- a/src/neptune/npt_context.h
++++ b/src/neptune/npt_context.h
+@@ -23,6 +23,7 @@
+ #define NPT_ASYNC_CREATE_THREADS 4
+ 
+ struct npt_queue;
++struct npt_ring;
+ 
+ /* Server-created resource (a shared texture's dmabuf export) that the
+  * guest later claims via create_blob. */
+@@ -105,6 +106,13 @@ struct npt_context {
+     * so a decoder that needs a ring the guest has named but the context
+     * path has not registered yet can wait for it. */
+    cnd_t ring_cond;
++   /* Host snapshot gate. Ring threads stop only at command boundaries (or
++    * while blocked in a protocol wait); async object creation drains before
++    * the host waits for device completion. */
++   mtx_t suspend_mutex;
++   cnd_t suspend_cond;
++   atomic_bool suspend_requested;
++   atomic_uint async_active_jobs;
+    /* Ids of rings removed by DESTROY_RING, under ring_mutex: a named ring
+     * that is neither listed nor here is one the guest created and the
+     * context path is still about to register. */
+@@ -174,6 +182,7 @@ struct npt_context {
+       cnd_t cond;
+       thrd_t threads[NPT_ASYNC_CREATE_THREADS];
+       uint32_t thread_count;
++      uint32_t active_jobs; /* object_mutex */
+       bool stop;
+    } async_create;
+ 
+@@ -259,6 +268,18 @@ npt_context_create(uint32_t ctx_id,
+ void
+ npt_context_destroy(struct npt_context *ctx);
+ 
++/* Stop ring/async command producers for a host resource snapshot. Suspend is
++ * idempotent and bounded; failure leaves the request latched for reset retry. */
++bool
++npt_context_suspend(struct npt_context *ctx);
++void
++npt_context_resume(struct npt_context *ctx);
++void
++npt_context_suspend_point(struct npt_context *ctx, struct npt_ring *ring);
++/* Wait for all DXMT immediate contexts tracked by this Neptune context. */
++int
++npt_context_drain_gpu(struct npt_context *ctx);
++
+ bool
+ npt_context_submit_cmd(struct npt_context *ctx, const void *buffer, size_t size);
+ 
+diff --git a/src/neptune/npt_renderer.c b/src/neptune/npt_renderer.c
+index b7ff91f..e46d6ed 100644
+--- a/src/neptune/npt_renderer.c
++++ b/src/neptune/npt_renderer.c
+@@ -5,6 +5,7 @@
+ 
+ #include "npt_common.h"
+ 
++#include <errno.h>
+ #include <stdlib.h>
+ #include <strings.h>
+ 
+@@ -261,6 +262,30 @@ npt_renderer_destroy_context(uint32_t ctx_id)
+    npt_context_destroy(ctx);
+ }
+ 
++bool
++npt_renderer_suspend_context(uint32_t ctx_id)
++{
++   struct npt_context *ctx = npt_renderer_lookup_context(ctx_id);
++   return ctx && npt_context_suspend(ctx);
++}
++
++int
++npt_renderer_drain_context(uint32_t ctx_id)
++{
++   struct npt_context *ctx = npt_renderer_lookup_context(ctx_id);
++   return ctx ? npt_context_drain_gpu(ctx) : -EINVAL;
++}
++
++bool
++npt_renderer_resume_context(uint32_t ctx_id)
++{
++   struct npt_context *ctx = npt_renderer_lookup_context(ctx_id);
++   if (!ctx)
++      return false;
++   npt_context_resume(ctx);
++   return true;
++}
++
+ bool
+ npt_renderer_submit_cmd(uint32_t ctx_id, void *cmd, uint32_t size)
+ {
+diff --git a/src/neptune/npt_ring.c b/src/neptune/npt_ring.c
+index 0f56d73..0796f08 100644
+--- a/src/neptune/npt_ring.c
++++ b/src/neptune/npt_ring.c
+@@ -241,8 +241,16 @@ npt_ring_wait_virtqueue_seqno(struct npt_ring *ring, uint64_t seqno)
+    bool ok = true;
+    mtx_lock(&ring->mutex);
+    while (ok && ring->started && !ring->context->cs_fatal_error &&
+-          ring->virtqueue_seqno < seqno)
++          ring->virtqueue_seqno < seqno) {
++      if (atomic_load_explicit(&ring->context->suspend_requested,
++                               memory_order_acquire)) {
++         mtx_unlock(&ring->mutex);
++         npt_context_suspend_point(ring->context, ring);
++         mtx_lock(&ring->mutex);
++         continue;
++      }
+       ok = cnd_wait(&ring->cond, &ring->mutex) == thrd_success;
++   }
+    const bool stopped = !ring->started || ring->context->cs_fatal_error;
+    mtx_unlock(&ring->mutex);
+ 
+@@ -374,6 +382,10 @@ npt_ring_submit_cmd(struct npt_ring *ring,
+        * single-threaded; the poll rate-limits itself and early-outs when
+        * nothing is pending. */
+       npt_feedback_poll(ring->context, &ring->feedback_poll_skip);
++      /* Park only after a whole protocol command has finished and the ring
++       * head/fence bookkeeping is published. Decoder state remains private to
++       * this thread, so the command can continue after the host resumes it. */
++      npt_context_suspend_point(ring->context, ring);
+    }
+ 
+    npt_cs_decoder_reset(dec);
+@@ -445,6 +457,9 @@ npt_ring_thread(void *arg)
+    uint32_t relax_iter = 0;
+    int ret = 0;
+    while (ring->started) {
++      npt_context_suspend_point(ctx, ring);
++      if (!ring->started)
++         break;
+ #if defined(__APPLE__)
+       if (unlikely(!ring->qos_utility) &&
+           atomic_load_explicit(&ctx->multi_ring, memory_order_acquire)) {
+@@ -599,6 +614,10 @@ npt_ring_thread(void *arg)
+       npt_context_on_ring_fatal(ring->context);
+    }
+ 
++   atomic_store_explicit(&ring->thread_exited, true, memory_order_release);
++   mtx_lock(&ctx->suspend_mutex);
++   cnd_broadcast(&ctx->suspend_cond);
++   mtx_unlock(&ctx->suspend_mutex);
+    return ret;
+ }
+ 
+@@ -608,10 +627,14 @@ npt_ring_start(struct npt_ring *ring)
+    int ret;
+ 
+    assert(!ring->started);
++   atomic_store_explicit(&ring->suspended, false, memory_order_relaxed);
++   atomic_store_explicit(&ring->thread_exited, false, memory_order_relaxed);
+    ring->started = true;
+    ret = thrd_create(&ring->thread, npt_ring_thread, ring);
+-   if (ret != thrd_success)
++   if (ret != thrd_success) {
+       ring->started = false;
++      atomic_store_explicit(&ring->thread_exited, true, memory_order_release);
++   }
+ }
+ 
+ bool
+@@ -633,6 +656,9 @@ npt_ring_stop(struct npt_ring *ring)
+     * both have to observe the cleared started flag. */
+    cnd_broadcast(&ring->cond);
+    mtx_unlock(&ring->mutex);
++   mtx_lock(&ring->context->suspend_mutex);
++   cnd_broadcast(&ring->context->suspend_cond);
++   mtx_unlock(&ring->context->suspend_mutex);
+ 
+    thrd_join(ring->thread, NULL);
+ 
+@@ -702,6 +728,13 @@ npt_ring_wait_peer_seqno(struct npt_context *ctx, struct npt_ring *self,
+    atomic_thread_fence(memory_order_seq_cst);
+    while (!npt_seqno_ge(npt_ring_load_head(target), seqno) &&
+           target->started && self->started && !ctx->cs_fatal_error) {
++      if (atomic_load_explicit(&ctx->suspend_requested,
++                               memory_order_acquire)) {
++         mtx_unlock(&target->mutex);
++         npt_context_suspend_point(ctx, self);
++         mtx_lock(&target->mutex);
++         continue;
++      }
+       npt_ring_cond_wait_ns(target, 10ull * 1000 * 1000);
+       const uint64_t now = npt_ring_now();
+       if (now >= next_report) {
+@@ -883,6 +916,7 @@ npt_ring_lookup_wait_locked(struct npt_context *ctx, uint64_t ring_id)
+ {
+    const uint64_t report_ns = 5000000000ull;
+    uint64_t next_report = npt_ring_now() + report_ns;
++   struct npt_ring *self = npt_ring_current();
+    for (;;) {
+       list_for_each_entry(struct npt_ring, r, &ctx->rings, head) {
+          if (r->id == ring_id)
+@@ -894,6 +928,16 @@ npt_ring_lookup_wait_locked(struct npt_context *ctx, uint64_t ring_id)
+       }
+       if (ctx->cs_fatal_error)
+          return NULL;
++      if (self && atomic_load_explicit(&ctx->suspend_requested,
++                                       memory_order_acquire)) {
++         /* This can be called by a ring worker while holding ring_mutex.
++          * Drop the list lock before parking so the owner can finish the
++          * suspend barrier and resume can publish new ring state. */
++         mtx_unlock(&ctx->ring_mutex);
++         npt_context_suspend_point(ctx, self);
++         mtx_lock(&ctx->ring_mutex);
++         continue;
++      }
+       npt_cnd_wait_rel_ns(&ctx->ring_cond, &ctx->ring_mutex,
+                           10ull * 1000 * 1000);
+       const uint64_t now = npt_ring_now();
+diff --git a/src/neptune/npt_ring.h b/src/neptune/npt_ring.h
+index 24611b2..8134ba4 100644
+--- a/src/neptune/npt_ring.h
++++ b/src/neptune/npt_ring.h
+@@ -82,6 +82,8 @@ struct npt_ring {
+    cnd_t cond;
+    thrd_t thread;
+    atomic_bool started;
++   atomic_bool suspended;
++   atomic_bool thread_exited;
+    /* This thread runs QOS_CLASS_UTILITY (efficiency cores). */
+    bool qos_utility;
+ 
+diff --git a/src/virglrenderer.c b/src/virglrenderer.c
+index 09c204c..34e9666 100644
+--- a/src/virglrenderer.c
++++ b/src/virglrenderer.c
+@@ -22,6 +22,8 @@
+  *
+  **************************************************************************/
+ 
++#include "config.h"
++
+ #include <stdio.h>
+ #include <time.h>
+ 
+@@ -61,6 +63,9 @@
+ #include "virgl_fence.h"
+ #include "virgl_resource.h"
+ #include "virgl_util.h"
++#ifdef ENABLE_NEPTUNE
++#include "npt_renderer.h"
++#endif
+ 
+ struct global_state {
+    bool client_initialized;
+@@ -462,6 +467,39 @@ void virgl_renderer_context_poll(uint32_t ctx_id)
+    ctx->retire_fences(ctx);
+ }
+ 
++int virgl_renderer_context_suspend(uint32_t ctx_id)
++{
++#if defined(ENABLE_NEPTUNE) && defined(ENABLE_SAME_PROCESS_RENDER_SERVER) && \
++    defined(ENABLE_RENDER_SERVER_WORKER_THREAD)
++   return npt_renderer_suspend_context(ctx_id) ? 0 : -EBUSY;
++#else
++   (void)ctx_id;
++   return -ENOTSUP;
++#endif
++}
++
++int virgl_renderer_context_drain(uint32_t ctx_id)
++{
++#if defined(ENABLE_NEPTUNE) && defined(ENABLE_SAME_PROCESS_RENDER_SERVER) && \
++    defined(ENABLE_RENDER_SERVER_WORKER_THREAD)
++   return npt_renderer_drain_context(ctx_id);
++#else
++   (void)ctx_id;
++   return -ENOTSUP;
++#endif
++}
++
++int virgl_renderer_context_resume(uint32_t ctx_id)
++{
++#if defined(ENABLE_NEPTUNE) && defined(ENABLE_SAME_PROCESS_RENDER_SERVER) && \
++    defined(ENABLE_RENDER_SERVER_WORKER_THREAD)
++   return npt_renderer_resume_context(ctx_id) ? 0 : -EINVAL;
++#else
++   (void)ctx_id;
++   return -ENOTSUP;
++#endif
++}
++
+ int virgl_renderer_context_get_poll_fd(uint32_t ctx_id)
+ {
+    struct virgl_context *ctx = virgl_context_lookup(ctx_id);
+diff --git a/src/virglrenderer.h b/src/virglrenderer.h
+index e5f0efd..a7e1ee5 100644
+--- a/src/virglrenderer.h
++++ b/src/virglrenderer.h
+@@ -486,6 +486,14 @@ VIRGL_EXPORT int virgl_renderer_context_create_fence(uint32_t ctx_id,
+ VIRGL_EXPORT void virgl_renderer_context_poll(uint32_t ctx_id); /* force fences */
+ VIRGL_EXPORT int virgl_renderer_context_get_poll_fd(uint32_t ctx_id);
+ 
++/* Experimental Neptune in-process worker controls for safe shared-resource
++ * snapshots. Supported only with ENABLE_RENDER_SERVER_WORKER_THREAD; these
++ * stop ring producers, then wait for already-issued DXMT immediate-context
++ * work. The embedder must also stop guest submissions before suspend. */
++VIRGL_EXPORT int virgl_renderer_context_suspend(uint32_t ctx_id);
++VIRGL_EXPORT int virgl_renderer_context_drain(uint32_t ctx_id);
++VIRGL_EXPORT int virgl_renderer_context_resume(uint32_t ctx_id);
++
+ /* Map a resource to an specific userspace address. If successful, the
+  * mapping is owned by the caller and is its responsibility to unmap
+  * the resource by its own means (i.e. overriding the map with

@@ -21,6 +21,17 @@ static pthread_mutex_t owner_mutex=PTHREAD_MUTEX_INITIALIZER;
 static int owner_busy;
 static void release_owner(void) {pthread_mutex_lock(&owner_mutex);owner_busy=0;pthread_mutex_unlock(&owner_mutex);}
 static void unused_fence(void *cookie,uint32_t fence) {(void)cookie;(void)fence;}
+/* The pinned same-process Neptune renderer now owns its actual ring-worker
+ * suspend and DXMT immediate-context GPU-drain implementation. */
+static int renderer_suspend(void *opaque,uint32_t ctx) {
+    (void)opaque;return virgl_renderer_context_suspend(ctx);
+}
+static int renderer_drain(void *opaque,uint32_t ctx) {
+    (void)opaque;return virgl_renderer_context_drain(ctx);
+}
+static int renderer_resume(void *opaque,uint32_t ctx) {
+    (void)opaque;return virgl_renderer_context_resume(ctx);
+}
 static int backend_open(LintelVirglRuntime *r) {
     const char *kind=getenv("NPT_BACKEND"),*d3d=getenv("NPT_D3D11_LIBRARY_PATH"),
         *dxgi=getenv("NPT_DXGI_LIBRARY_PATH"),*d3d12=getenv("NPT_D3D12_LIBRARY_PATH");
@@ -48,7 +59,7 @@ static void discard_unbound(LintelVirglRuntime *r) {
 int lintel_virgl_runtime_open(LintelVirglRuntime **out,LintelVGpu *gpu,
     LintelBlobWindow *window,const NbMemory *memory,LintelGpuAperture *aperture,
     const LintelDeviceHost *host,void (*wake)(void *),void *wake_opaque) {
-    if(!out || *out || !gpu || !window || !memory || !aperture || !host || !host->suspend_context || !host->drain_context || !host->resume_context ||
+    if(!out || *out || !gpu || !window || !memory || !aperture || !host || !host->present_blob ||
        window->aperture!=aperture || !lintel_blob_window_matches(window,memory))
         return -EINVAL;
     pthread_mutex_lock(&owner_mutex);
@@ -69,12 +80,17 @@ int lintel_virgl_runtime_open(LintelVirglRuntime **out,LintelVGpu *gpu,
     rc=virgl_renderer_init(r->mailbox,flags,&r->callbacks);
     if(rc) {discard_unbound(r);return rc;}
     r->renderer_ready=1;
-    rc=lintel_device_open_virgl(&r->device,memory,host);
+    LintelDeviceHost native_host=*host;
+    native_host.suspend_context=renderer_suspend;
+    native_host.drain_context=renderer_drain;
+    native_host.resume_context=renderer_resume;
+    rc=lintel_device_open_virgl(&r->device,memory,&native_host);
     if(rc) {discard_unbound(r);return rc;}
     rc=lintel_vgpu_bind_device_for_bringup(gpu,r->device);
     if(rc) {discard_unbound(r);return rc;}
     r->bound=1;
     rc=lintel_vgpu_attach_aperture_for_bringup(gpu,aperture);
+    if(!rc) rc=lintel_vgpu_enable_neptune_for_bringup(gpu);
     if(rc) {
         /* Device has not been exposed to a running guest. */
         if(lintel_vgpu_unbind_device(gpu)) {*out=r;return rc;} /* preserve for retry */

@@ -3,7 +3,9 @@
 #include "neptune_control.h"
 #include "machine.h"
 #include "../gpu2d/control.h"
+#include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +15,7 @@
 #define RESPONSE_LIMIT (24u + LINTEL_NEPTUNE_MAX_CAP_BYTES)
 #define DEFERRED_WRITE UINT32_MAX
 #define DRAIN_BUDGET 64u
+#define WORK_RESET (1u << 31)
 struct LintelVGpu {
     HvVirtio virtio;
     pthread_mutex_t mutex;
@@ -24,6 +27,7 @@ struct LintelVGpu {
     LintelNptControl neptune;
     LintelDeviceControl *device;
     LintelGpuAperture *aperture;
+    atomic_uint work_pending;
     uint64_t next_ticket;
     struct {
         int active;
@@ -72,10 +76,16 @@ static void publish_cursor(LintelVGpu *g) {
 }
 static int prepare_device_reset(HvVirtio *v) {
     LintelVGpu *g=v->dev;
-    return g->device ? lintel_device_reset(g->device) : 0;
+    if(!g->device) return 0;
+    atomic_fetch_or_explicit(&g->work_pending,WORK_RESET,memory_order_release);
+    hv_machine_wake(v->m);
+    /* GPU/resource cleanup must run from CPU 0's owner loop after all guest
+     * vCPUs are parked, never from the PCI MMIO callback under dev_mu. */
+    return -EINPROGRESS;
 }
 static void reset(HvVirtio *v) {
     LintelVGpu *g=v->dev;
+    atomic_store_explicit(&g->work_pending,0,memory_order_release);
     lintel_npt_control_reset(&g->neptune);
     memset(g->held,0,sizeof g->held);
     gpu2d_control_destroy(&g->control);
@@ -222,7 +232,15 @@ static void retire(LintelVGpu *g) {
     }
     if(any) hv_virtio_interrupt(v);
 }
-static void notify(HvVirtio *v,int queue) {LintelVGpu *g=v->dev;drain(g,queue);retire(g);}
+static void notify(HvVirtio *v,int queue) {
+    LintelVGpu *g=v->dev;
+    if(g->device) {
+        atomic_fetch_or_explicit(&g->work_pending,1u<<(unsigned)queue,memory_order_release);
+        hv_machine_wake(v->m);
+        return;
+    }
+    drain(g,queue);retire(g);
+}
 static uint64_t pci_read(HvPciDev *pci,int bar,uint64_t offset,unsigned size) {
     HvVirtio *v=pci->opaque;LintelVGpu *g=v->dev;
     pthread_mutex_lock(&g->mutex);
@@ -268,6 +286,36 @@ LintelVGpu *lintel_vgpu_create(HvMachine *m,HvPcie *bus,uint32_t width,uint32_t 
 HvVirtio *lintel_vgpu_transport(LintelVGpu *g) {return g?&g->virtio:NULL;}
 void lintel_vgpu_poll(LintelVGpu *g) {
     if(!g) return;
+    if(g->device) {
+        unsigned work=atomic_exchange_explicit(&g->work_pending,0,memory_order_acq_rel);
+        if(!work) return;
+        int rc=hv_machine_pause_guest(g->virtio.m);
+        if(rc) {
+            atomic_fetch_or_explicit(&g->work_pending,work,memory_order_release);
+            hv_machine_wake(g->virtio.m);
+            return;
+        }
+        hv_dev_lock(g->virtio.m);
+        pthread_mutex_lock(&g->mutex);
+        if(work&WORK_RESET) {
+            rc=lintel_device_reset(g->device);
+            if(!rc) rc=hv_virtio_reset_complete(&g->virtio);
+            if(rc) hv_virtio_reset_fail(&g->virtio);
+        } else if(!g->virtio.reset_pending && !g->virtio.reset_blocked) {
+            retire(g);drain(g,0);drain(g,1);retire(g);
+        }
+        pthread_mutex_unlock(&g->mutex);
+        hv_dev_unlock(g->virtio.m);
+        rc=hv_machine_resume_guest(g->virtio.m);
+        if(rc) {
+            /* Never silently leave the guest paused after a failed barrier
+             * release. Mark the device unusable and wake the owner loop so a
+             * reset/error path can report the failure. */
+            lintel_vgpu_quarantine(g);
+            hv_machine_wake(g->virtio.m);
+        }
+        return;
+    }
     pthread_mutex_lock(&g->mutex);retire(g);drain(g,0);drain(g,1);retire(g);pthread_mutex_unlock(&g->mutex);
 }
 void lintel_vgpu_quarantine(LintelVGpu *g) {
@@ -306,7 +354,24 @@ int lintel_vgpu_bind_device_for_bringup(LintelVGpu *g,LintelDeviceControl *devic
        g->virtio.reset_blocked || g->virtio.prepare_reset || g->neptune.renderer || g->device) {
         pthread_mutex_unlock(&g->mutex);return -1;
     }
-    g->device=device;g->virtio.prepare_reset=prepare_device_reset;
+    g->device=device;
+    g->virtio.prepare_reset=prepare_device_reset;
+    pthread_mutex_unlock(&g->mutex);return 0;
+}
+int lintel_vgpu_enable_neptune_for_bringup(LintelVGpu *g) {
+    if(!g) return -1;
+    pthread_mutex_lock(&g->mutex);
+    if(!g->device || !g->aperture || g->virtio.status ||
+       g->virtio.q[0].enabled || g->virtio.q[1].enabled ||
+       (g->virtio.features&HV_VIRTIO_GPU_F_VIRGL)) {
+        pthread_mutex_unlock(&g->mutex);return -1;
+    }
+    /* Neptune capset 7 is exposed only after backend, controller and aperture
+     * are all ready. A failed startup therefore remains 2D-only. */
+    g->virtio.features|=HV_VIRTIO_GPU_F_VIRGL|HV_VIRTIO_GPU_F_RESOURCE_BLOB|
+                        HV_VIRTIO_GPU_F_CONTEXT_INIT;
+    wr32(g->virtio.config+12,1);
+    g->virtio.config_gen++;
     pthread_mutex_unlock(&g->mutex);return 0;
 }
 int lintel_vgpu_attach_aperture_for_bringup(LintelVGpu *g,LintelGpuAperture *a) {
@@ -334,7 +399,12 @@ int lintel_vgpu_signal_device_fence(LintelVGpu *g,uint32_t ctx,uint32_t ring,uin
     if(!g) return 0;
     pthread_mutex_lock(&g->mutex);
     int result=g->device ? lintel_device_signal_fence(g->device,ctx,ring,cookie) : 0;
-    pthread_mutex_unlock(&g->mutex);return result;
+    pthread_mutex_unlock(&g->mutex);
+    if(result && g->device) {
+        atomic_fetch_or_explicit(&g->work_pending,1u<<4,memory_order_release);
+        hv_machine_wake(g->virtio.m);
+    }
+    return result;
 }
 int lintel_vgpu_unbind_device(LintelVGpu *g) {
     if(!g) return -1;

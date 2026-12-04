@@ -1,6 +1,11 @@
 # Experimental guest virtual GPU transport
 
-This is the next implementation stage after the Neptune bridge/fence work. It adds an actual modern VirtIO PCI GPU control/cursor queue frontend and a bounded 3D packet decoder. It is not instantiated by Lintel's production board and does **not** provide working Windows 3D acceleration.
+This is an experimental Windows ARM64 guest 3D path: VirtIO GPU transport,
+Neptune/virglrenderer, iPhone DXMT, a shared blob aperture, and validated
+BGRA/BGRX frame copy into the existing Metal display. The iOS VM startup path
+enables it only after the bundled renderer/backend, ABI, controller, aperture,
+and quiescence initialization succeeds. It has not been tested on a physical
+iPhone/iPad or proven to render a Windows guest frame.
 
 ## Implemented
 
@@ -23,20 +28,22 @@ Binding requires a ready, exclusively owned Neptune bridge with no live contexts
 An additional `lintel_vgpu_bind_device_for_bringup` connects the unified blob
 controller to the same queues, exclusively: it accepts unfenced display-mode
 discovery, validates one-plane BGRA8/BGRX8 `SET_SCANOUT_BLOB`, and copies a
-flushed shareable host texture into a synchronous host callback. A framebuffer
-adapter copies that snapshot into a lifetime-locked buffer consumed by the
-existing Metal layer presenter. It rejects 2D resources/cursor use rather than
-sharing resource IDs unsafely. A failure-aware transport reset preserves queue
-and resource ownership when host quiescence or resumption fails and allows retry. Native fence
-callbacks must be queued to the serialized owner loop. A successful guest reset,
-stopped callbacks/PCI access and explicit unbind are mandatory before controller
-close or frontend destruction. It is still an experimental test path, not a
-production guest display or acceleration switch; no real quiescence provider
-is implemented by the binding. The host callback must provide genuine CPU/GPU
-quiescence and copy pixels synchronously. See `DEVICE_CONTROL.md` for the host
-contract.
+flushed shareable host texture into a synchronous host callback. The iOS
+framebuffer adapter copies that snapshot into a lifetime-locked buffer consumed
+by the existing Metal layer presenter. It rejects 2D resources/cursor use
+rather than sharing resource IDs unsafely. The owner loop pauses other guest
+vCPUs before servicing queues; patched Neptune suspends ring/async workers and
+the DXMT hook waits for accepted GPU work before blob mapping/copy. This remains
+experimental: driver/device failure propagation and real-device validation are
+not complete. See `DEVICE_CONTROL.md` for the lifecycle contract.
 
-**This bring-up binding intentionally does not change feature bits or advertised capset count.** It exists for protocol development and the integration harness, not as a Windows-driver enable switch. Normal creation exposes only `VIRTIO_F_VERSION_1`, one scanout, zero capsets, and no VIRGL/CONTEXT_INIT/RESOURCE_BLOB feature. Standard drivers will not select a 3D path. Unsupported blob/resource commands return errors rather than pretending to succeed.
+Normal GPU creation remains 2D-only: one scanout, zero capsets, and no
+VIRGL/CONTEXT_INIT/RESOURCE_BLOB advertisement. The explicit iOS bring-up path
+advertises those features and Neptune capset 7 only after backend preflight,
+renderer initialization, controller binding, shared aperture attachment, and
+quiescence setup all succeed. If any startup check fails, 3D remains
+unadvertised. Negotiation and a successful host call are not proof that the
+guest driver starts or that a real GPU draw occurred.
 
 A successful renderer timeline is still not hardware proof: Neptune CPU timelines, including ring zero, may retire without GPU execution. The hardware-only Windows Direct3D probe from the preceding branch must eventually be run inside the actual VM and correlated with a host Metal GPU capture.
 
@@ -44,11 +51,25 @@ A successful renderer timeline is still not hardware proof: Neptune CPU timeline
 
 `device_virgl.c` connects the unified controller's context, blob, submission and fence operations to the pinned virglrenderer public API. `virgl_runtime.c` can initialize the process-global renderer in Neptune thread-server mode, preflight the configured DXMT image and its directx-native ABI, bind the controller and its host-visible aperture, and shut down in ownership order. `fence_mailbox.c` queues native callbacks without re-entering the GPU lock; the owner loop pumps them and a queue overflow quarantines the device instead of fabricating completions.
 
-This path requires caller-supplied genuine context suspension, GPU drain and resume implementations and stable guest RAM pinning. Before any renderer/capset call, the caller must configure the three NPT backend library paths and NPT_BACKEND as documented in `virgl_runtime.h`; D3D12/capset overrides are refused. A validated library/ABI and successful initialization do not prove a D3D device or GPU draw. Renderer callback delivery, API binding, ABI rejection, reset failure and cleanup are tested using fake native exports and a fake DXMT library, not a physical GPU. The production board, display and Windows driver are not wired or tested by this path.
+The runtime now routes the controller's quiesce callbacks into patched Neptune
+ring/async-worker suspension and the DXMT immediate-context GPU-idle export.
+When bound, VirtIO queue notifications and resets are deferred to CPU 0's
+owner-loop callback; it pauses other guest vCPUs before it locks devices or
+services GPU work. Callers must provide stable guest RAM pinning and a
+synchronous blob presentation callback. Before any renderer/capset call, the
+caller must configure the three NPT backend library paths and NPT_BACKEND as
+documented in `virgl_runtime.h`; D3D12/capset overrides are refused. A validated
+library/ABI and successful initialization do not prove a D3D device or GPU
+draw. Renderer callback delivery, API binding, ABI rejection, reset failure and
+cleanup are tested using fake native exports and a fake DXMT library, not a
+physical GPU. The experimental app build now wires startup, guest-vCPU pause,
+aperture, and display copy. A separate Windows job builds a test-signed native
+ARM64 WDDM/Neptune driver package; guest installation and hardware rendering
+remain unverified.
 
 ## Output and lifecycle contract
 
-Frame/cursor callbacks receive pointers valid **only until the callback returns**. They must copy/consume the pixels synchronously, must not retain resource pointers, and must not re-enter the device. The blob path suspends and drains all contexts before temporary renderer mapping; the framebuffer adapter copies BGRA/BGRX snapshots into storage protected against concurrent Metal upload/replacement. A NULL pointer blanks GPU scanout and falls back to RAMFB. This adapter is not wired into production board startup.
+Frame/cursor callbacks receive pointers valid **only until the callback returns**. They must copy/consume the pixels synchronously, must not retain resource pointers, and must not re-enter the device. The blob path suspends and drains all contexts before temporary renderer mapping; the framebuffer adapter copies BGRA/BGRX snapshots into storage protected against concurrent Metal upload/replacement. A NULL pointer blanks GPU scanout and falls back to RAMFB. This adapter is used by the experimental iOS VM startup path.
 
 Before destroying the GPU, stop polling and guest PCI callbacks and detach its PCI slot. Do not close/reinitialize an attached renderer while the frontend still owns pending commands; reset the frontend first. Neither board registration nor a renderer startup thread is added by this patch.
 
@@ -73,12 +94,16 @@ GitHub Actions additionally runs UBSan and compiles the new sources for ARM64 iP
 
 ## Still required for real Windows 3D
 
-1. Implement real virgl worker/ring suspension and a DXMT GPU-drain provider; the callbacks remain contracts only.
-2. Prove the exported DXMT shared texture's CPU mapping is linear and coherent for the WDDM-provided format, stride and offset on iOS.
-3. Complete feature negotiation, production board/runtime registration, renderer callback lifetime and device-loss reporting.
-4. Install the matching Windows ARM64 graphics driver, then run guest draw/readback and capture on physical iPhone hardware.
+1. Verify the exported DXMT shared texture's CPU mapping is linear and coherent
+   for the WDDM-provided format, stride, and offset on physical iOS hardware.
+2. Install the matching test-signed Windows ARM64 graphics driver in a
+   disposable guest and verify a hardware-only D3D11 draw/readback.
+3. Validate renderer disconnect/device-loss reporting, failed Metal work
+   propagation, app teardown, and GPU scanout on real iPhone/iPad hardware.
 
-Do not merge this as a completed GPU feature or label the app “Windows 3D accelerated.” The new code handles blob-scanout transport and the frame-copy edge, but without genuine quiescence and production activation it does not prove rendered output.
+Do not label this as validated or generally supported Windows 3D acceleration.
+The build packages the experimental path and a matching test-signed guest
+driver; no Windows guest rendering or physical GPU execution has been verified.
 
 ## Shared-memory aperture primitive
 
