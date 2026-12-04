@@ -60,7 +60,7 @@ jobs:
           path: upstream-directx-native
           persist-credentials: false
       - name: Apply native Neptune worker-quiescence API
-        run: git -C upstream-virgl apply ci/ios-neptune/patches/virgl-renderer-gpu-quiescence.patch
+        run: git -C upstream-virgl apply "$GITHUB_WORKSPACE/ci/ios-neptune/patches/virgl-renderer-gpu-quiescence.patch"
       - name: Compile transport with real ARM64 iPhone SDK and engine headers
         shell: bash
         run: |
