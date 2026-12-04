@@ -1,6 +1,6 @@
 # Guest 3D acceleration: feasibility and implementation plan
 
-Status: **research only — guest GPU acceleration is not implemented or verified.** This document describes a candidate path, not a feature announcement. Baseline: `986346ba7c425873f9c83793acff55a28a454ae6` (the active `windows/` runtime).
+Status: **early implementation — guest GPU acceleration is not implemented end-to-end or verified.** This document describes a candidate path, not a feature announcement. Baseline: `986346ba7c425873f9c83793acff55a28a454ae6` (the active `windows/` runtime).
 
 ## What exists today
 
@@ -10,7 +10,7 @@ The project README records successful native compilation, but Windows boot, JIT 
 
 ## Candidate: virtio-gpu + Windows WDDM + Metal
 
-UTM's [Triton/Neptune write-up](https://blog.getutm.app/2026/introducing-triton-directx-11-driver-for-qemu) reports Direct3D 11 in Windows ARM64 on QEMU/macOS using a virtio GPU, a guest WDDM driver, and a host renderer. Its [driver build project](https://github.com/utmapp/build-viogpu3d) describes ARM64/ARM64X Windows packages containing a kernel driver and Neptune user-mode driver. These are evidence of a plausible architecture, **not evidence that this stack works in Lintel or on iOS**. The UTM write-up specifically calls an iOS port future work and notes the need to replace its multi-process rendering model there.
+UTM's [Triton/Neptune write-up](https://blog.getutm.app/2026/introducing-triton-directx-11-driver-for-qemu) reports Direct3D 11 in Windows ARM64 on QEMU/macOS using a virtio GPU, a guest WDDM driver, and a host renderer. Its [driver build project](https://github.com/utmapp/build-viogpu3d) describes ARM64/ARM64X Windows packages containing a kernel driver and Neptune user-mode driver. The earlier article described an iOS port as future work, but the later [UTM 5.0.8 release notes](https://github.com/utmapp/UTM/releases/tag/v5.0.8) report DirectX 11 on iOS with DXMT. That is strong evidence the architecture can work on iOS, **not evidence it works in Lintel**: UTM uses QEMU while Lintel uses a different VM engine.
 
 A candidate data path to evaluate is:
 
@@ -23,7 +23,11 @@ Windows ARM64 D3D11 application / DWM
   -> Metal texture / synchronized scanout -> CAMetalLayer
 ```
 
-The upstream macOS demonstration uses QEMU and components that Lintel does not have. Lintel cannot enable it by turning on Metal or copying a driver. Backend iOS compilation, feature support, shader translation, dependency licensing, app signing and device compatibility all remain open. Do not assume that a macOS binary, helper process, private API or Apple Game Porting Toolkit component can be shipped on iOS. An open-source DXMT-derived route is a research candidate, not an established iOS solution. If it cannot meet platform, licensing or runtime requirements, stop and evaluate another backend rather than advertising acceleration.
+The upstream macOS demonstration uses QEMU and components that Lintel does not have. Lintel cannot enable it by turning on Metal or copying a driver. Backend iOS compilation, feature support, shader translation, dependency licensing, app signing and device compatibility all remain open. Do not assume that a macOS binary, helper process, private API or Apple Game Porting Toolkit component can be shipped on iOS. UTM reports an iOS DXMT route; integrating its dependencies and protocols into Lintel remains unverified. If it cannot meet platform, licensing or runtime requirements, stop and evaluate another backend rather than advertising acceleration.
+
+## Implemented so far
+
+`windows/devices/gpu_3d_protocol.c` parses a bounded subset of virtio-gpu 3D commands (capability discovery, context create/destroy and command submission) through a backend interface. `gpu_3d_virgl.c` maps those calls to virglrenderer when explicitly compiled with its SDK; otherwise it is disabled. Portable tests use a fake renderer only. The parser is **not connected to a guest PCI device**: it does not handle resources, shared-memory blobs, scanout or asynchronous GPU fences. It rejects fenced requests and does not advertise guest 3D. A real backend, Windows driver and physical-device validation are still required.
 
 ## Staged work and exit criteria
 

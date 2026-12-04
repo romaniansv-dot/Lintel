@@ -10,6 +10,7 @@ test-portable:
 	python3 windows/tests/test_downloads.py
 	python3 windows/tests/test_cloud_pack.py
 	python3 windows/tests/test_iso_relay.py
+	sh windows/tests/test_gpu_3d.sh
 check:
 	python3 windows/scripts/check_project.py
 test: test-portable check
