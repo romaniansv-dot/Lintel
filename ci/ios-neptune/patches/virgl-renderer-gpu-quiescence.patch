@@ -607,3 +607,23 @@ index e5f0efd..a7e1ee5 100644
  /* Map a resource to an specific userspace address. If successful, the
   * mapping is owned by the caller and is its responsibility to unmap
   * the resource by its own means (i.e. overriding the map with
+diff --git a/src/neptune/npt_renderer.h b/src/neptune/npt_renderer.h
+index 4f4f570..9baa5da 100644
+--- a/src/neptune/npt_renderer.h
++++ b/src/neptune/npt_renderer.h
+@@ -53,6 +53,15 @@ npt_renderer_create_context(uint32_t ctx_id,
+ void
+ npt_renderer_destroy_context(uint32_t ctx_id);
+ 
++/* Experimental in-process thread-worker snapshot contract used by Lintel.
++ * Returns false when the context is absent or the ring gate fails to quiesce. */
++bool
++npt_renderer_suspend_context(uint32_t ctx_id);
++int
++npt_renderer_drain_context(uint32_t ctx_id);
++bool
++npt_renderer_resume_context(uint32_t ctx_id);
++
+ bool
+ npt_renderer_submit_cmd(uint32_t ctx_id, void *cmd, uint32_t size);
+ 

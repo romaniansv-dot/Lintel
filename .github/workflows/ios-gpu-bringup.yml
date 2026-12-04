@@ -229,6 +229,9 @@ jobs:
           python3 -m venv build-tools
           build-tools/bin/pip install meson==1.10.0 ninja==1.13.0 cmake==3.31.6 PyYAML==6.0.3
           echo "$PWD/build-tools/bin" >> "$GITHUB_PATH"
+          # GITHUB_PATH affects later steps only; build_ios_deps.sh runs in this
+          # step and invokes Meson directly, so expose the pinned tools now too.
+          export PATH="$PWD/build-tools/bin:$PATH"
           for tool in xcodegen pkg-config autoconf automake libtool; do
             brew list "$tool" >/dev/null 2>&1 || brew install "$tool"
           done
