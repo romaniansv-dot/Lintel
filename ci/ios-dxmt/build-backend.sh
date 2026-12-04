@@ -37,9 +37,8 @@ for symbol in _D3D11CreateDevice _dxmt_native_abi_version _dxmt_event_create _dx
   grep -Eq "[[:space:]]${symbol}$" "$OUT/exports.txt"
 done
 otool -L "$LIB" | tee "$OUT/dylib-dependencies.txt"
-if grep -E '/(opt/homebrew|usr/local|Users/)' "$OUT/dylib-dependencies.txt"; then
-  echo 'Unexpected host-only dylib dependency' >&2; exit 1
-fi
+# otool's first line is the inspected file's absolute path, not a dependency.
+python3 ci/ios-dxmt/check-dylib-dependencies.py "$OUT/dylib-dependencies.txt"
 # AIR commands must explicitly use the device SDK and iOS AIR, not macOS AIR.
 ninja -C "$OUT/dxmt" -t commands > "$OUT/commands.txt"
 grep -- '--target=air64-apple-ios16.0' "$OUT/commands.txt"
