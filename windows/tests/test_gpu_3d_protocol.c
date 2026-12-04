@@ -31,5 +31,14 @@ int main(void) {
     assert(lintel_gpu_3d_command(&g,in,23,out,sizeof out)==0); assert(lintel_gpu_3d_command(&g,in,24,out,23)==0);
     memset(in,0,sizeof in); w32(in,0x200); w32(in+16,7); w32(in+24,4); w32(in+28,9); memcpy(in+32,"test",4); go(&g,in,96,out,sizeof out,0x1100);
     lintel_gpu_3d_reset(&g); assert(destroyed==2); lintel_gpu_3d_reset(&g); assert(destroyed==2);
+    /* Fill the bounded context table; one more must fail without calling the backend. */
+    for (unsigned i=1;i<=LINTEL_GPU_MAX_CONTEXTS;i++) {
+        w32(in+16,i); go(&g,in,96,out,sizeof out,0x1100);
+    }
+    unsigned before=created; w32(in+16,1000); go(&g,in,96,out,sizeof out,0x1201); assert(created==before);
+    lintel_gpu_3d_reset(&g); assert(destroyed==2+LINTEL_GPU_MAX_CONTEXTS);
+    /* Reject invalid context names and wire sizes without creating anything. */
+    w32(in+16,55); w32(in+24,65); go(&g,in,96,out,sizeof out,0x1205); assert(created==before);
+    w32(in+24,4); go(&g,in,95,out,sizeof out,0x1205); assert(created==before);
     puts("PASS: GPU 3D protocol parsing (mock backend only)"); return 0;
 }
