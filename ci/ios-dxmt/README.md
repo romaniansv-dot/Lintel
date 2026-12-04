@@ -54,6 +54,17 @@ compare `dxmt_native_abi_version()` and the renderer's shared-descriptor ABI
 at startup and exercise shared textures/events. Do not independently link a
 second copy of directx-native event/global state into the same process.
 
+## iOS sandbox shared-memory fallback
+
+The pinned directx-native Darwin shared-texture allocator normally creates
+POSIX shm. Under iOS App Sandbox, that can require an app-group entitlement;
+this build applies a reviewed patch that falls back on `EACCES`/`EPERM` to a
+0600 file in the app's absolute `TMPDIR`, unlinked immediately. The descriptor
+continues to share backing by fd without requiring a group entitlement. A
+macOS-host regression test forces shm denial and checks the mapped size,
+close-on-exec flag, permissions, and absence of a leftover pathname. This is
+not evidence of a live DXMT texture, GPU completion, or display scanout.
+
 ## Artifact contract
 
 The backend archive is uploaded only after actual source compilation/link,

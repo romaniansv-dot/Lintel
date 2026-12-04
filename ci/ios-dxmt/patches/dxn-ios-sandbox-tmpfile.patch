@@ -1,0 +1,121 @@
+diff --git a/include/directx-native/dxn_shm.h b/include/directx-native/dxn_shm.h
+index ddcb5f1..7bc39d2 100644
+--- a/include/directx-native/dxn_shm.h
++++ b/include/directx-native/dxn_shm.h
+@@ -8,7 +8,10 @@
+  *   macOS: a POSIX shm object created O_EXCL under a random name and
+  *     unlinked at once, so the fd is the only name.  Under App Sandbox
+  *     (APP_SANDBOX_GROUP_ID set) the name lives in the app group container
+- *     as macOS requires, within the PSHMNAMLEN budget.
++ *     as macOS requires, within the PSHMNAMLEN budget.  If the sandbox
++ *     denies POSIX shm (EACCES/EPERM), an unlinked file under absolute
++ *     TMPDIR is used instead; the backing is still shared through its fd,
++ *     with no pathname or app-group entitlement required.
+  *   Linux: a memfd sealed against shrinking (F_SEAL_SHRINK), which udmabuf
+  *     requires to turn it into a dma-buf.
+  *
+diff --git a/src/dxn_shm_darwin.c b/src/dxn_shm_darwin.c
+index b5a3da0..9f0348e 100644
+--- a/src/dxn_shm_darwin.c
++++ b/src/dxn_shm_darwin.c
+@@ -15,6 +15,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/mman.h>
++#include <sys/types.h>
+ #include <unistd.h>
+ 
+ /* PSHMNAMLEN (the shm name limit) lives in <sys/posix_shm.h>, which only
+@@ -26,6 +27,13 @@
+ #define PSHMNAMLEN 31
+ #endif
+ 
++#ifndef DXN_SHM_OPEN
++#define DXN_SHM_OPEN shm_open
++#else
++/* The macOS-host regression test replaces only the failing shm_open call. */
++extern int DXN_SHM_OPEN(const char *, int, mode_t);
++#endif
++
+ /* Apple Silicon pages are 16 KiB; see dxn_shm.h for Rosetta. */
+ #define MIN_PAGE_SIZE 16384u
+ 
+@@ -40,6 +48,47 @@ dxn_shm_page_size(void)
+     return pg < MIN_PAGE_SIZE ? MIN_PAGE_SIZE : pg;
+ }
+ 
++/* POSIX shm names require an app-group entitlement under Apple App Sandbox.
++ * A private unlinked file in the app's TMPDIR is a safe fallback when the
++ * embedder has no group entitlement; the descriptor is still transferable by
++ * fd, and the path disappears immediately. */
++static int
++dxn_shm_create_tmpfile(void)
++{
++    const char *tmpdir = getenv("TMPDIR");
++    if (!tmpdir || tmpdir[0] != '/') {
++        errno = ENOENT;
++        return -1;
++    }
++
++    const size_t dir_len = strlen(tmpdir);
++    const size_t slash_len = dir_len && tmpdir[dir_len - 1] == '/' ? 0 : 1;
++    static const char leaf[] = "dxn-shm-XXXXXX";
++    const size_t leaf_len = sizeof(leaf) - 1;
++    if (dir_len > SIZE_MAX - slash_len - leaf_len - 1) {
++        errno = ENAMETOOLONG;
++        return -1;
++    }
++
++    char *path = malloc(dir_len + slash_len + leaf_len + 1);
++    if (!path)
++        return -1;
++    memcpy(path, tmpdir, dir_len);
++    if (slash_len)
++        path[dir_len] = '/';
++    memcpy(path + dir_len + slash_len, leaf, leaf_len + 1);
++
++    int fd = mkstemp(path);
++    if (fd >= 0 && unlink(path) != 0) {
++        const int saved_errno = errno;
++        close(fd);
++        fd = -1;
++        errno = saved_errno;
++    }
++    free(path);
++    return fd;
++}
++
+ int
+ dxn_shm_create(uint64_t size)
+ {
+@@ -77,16 +126,26 @@ dxn_shm_create(uint64_t size)
+         else
+             snprintf(name, sizeof(name), "/dxn-%d-%x-%x", (int)getpid(),
+                      nonce, i);
+-        fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
++        fd = DXN_SHM_OPEN(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+         if (fd >= 0) {
+             shm_unlink(name); /* anonymous from here on */
+             break;
+         }
+-        if (errno != EEXIST)
++        if (errno != EEXIST) {
++            if (errno == EACCES || errno == EPERM)
++                break;
+             return -1;
++        }
++    }
++    if (fd < 0) {
++        const int saved_errno = errno;
++        if (saved_errno != EACCES && saved_errno != EPERM)
++            return -1;
++        fd = dxn_shm_create_tmpfile();
++        if (fd < 0)
++            return -1;
++        DXN_WARN("shm: POSIX shm denied by sandbox; using unlinked TMPDIR file");
+     }
+-    if (fd < 0)
+-        return -1;
+ 
+     int fdflags = fcntl(fd, F_GETFD);
+     if (fdflags < 0 || fcntl(fd, F_SETFD, fdflags | FD_CLOEXEC) < 0 ||
