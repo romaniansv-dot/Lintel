@@ -15,6 +15,9 @@ pins={'upstream-virgl':'dd0652b13e589c4c124ea79123a3adcd85173f4f',
 for path,pin in pins.items():
  actual=subprocess.check_output(['git','-C',path,'rev-parse','HEAD'],text=True).strip()
  if actual!=pin: raise SystemExit('Unexpected source '+path)
+patch=pathlib.Path('ci/ios-neptune/patches/virgl-renderer-gpu-quiescence.patch')
+subprocess.check_call(['git','-C','upstream-virgl','apply','--check',str(pathlib.Path.cwd()/patch)])
+subprocess.check_call(['git','-C','upstream-virgl','apply',str(pathlib.Path.cwd()/patch)])
 # Thread mode never creates a child process. Do not compile macOS-only process
 # teardown/CRT declarations into the iPhone thread-mode build.
 p=pathlib.Path('upstream-virgl/src/proxy/proxy_server.c'); s=p.read_text()
@@ -85,7 +88,7 @@ install_name_tool -id @rpath/libvirglrenderer.1.dylib "$LIB"
 if codesign -d "$LIB" >/dev/null 2>&1; then codesign --remove-signature "$LIB"; fi
 python3 ci/ios-neptune/verify-macho.py "$LIB"
 nm -gU "$LIB" > "$PKG/provenance/exports.txt"
-for symbol in _virgl_renderer_init _virgl_renderer_context_create_with_flags _virgl_renderer_resource_create_blob _virgl_renderer_context_create_fence; do
+for symbol in _virgl_renderer_init _virgl_renderer_context_create_with_flags _virgl_renderer_resource_create_blob _virgl_renderer_context_create_fence _virgl_renderer_context_suspend _virgl_renderer_context_drain _virgl_renderer_context_resume; do
   grep -Eq "[[:space:]]${symbol}$" "$PKG/provenance/exports.txt"
 done
 nm -u "$LIB" > "$PKG/provenance/imports.txt"
@@ -95,6 +98,9 @@ fi
 otool -L "$LIB" | tee "$PKG/provenance/dependencies.txt"
 if tail -n +2 "$PKG/provenance/dependencies.txt" | grep -E '/(opt/homebrew|usr/local|Users/)'; then exit 1; fi
 cp -R "$PREFIX/include/virgl" "$PKG/include/"
+mkdir -p "$PKG/include/directx-native"
+cp -R upstream-virgl/subprojects/directx-native/include/directx-native/. \
+  "$PKG/include/directx-native/"
 # Compile the real Lintel resource adapter against INSTALLED renderer headers.
 xcrun --sdk iphoneos clang --target=arm64-apple-ios16.0 -isysroot "$SDK" \
  -std=c11 -Werror -fsyntax-only -I "$PKG/include/virgl" windows/experimental/neptune/blob_virgl.c
@@ -102,9 +108,16 @@ cat > "$OUT/link-smoke.c" <<'C'
 #define VIRGL_RENDERER_UNSTABLE_APIS 1
 #include <virglrenderer.h>
 int lintel_renderer_link_smoke(void *cookie, struct virgl_renderer_callbacks *cb) {
- return virgl_renderer_init(cookie, VIRGL_RENDERER_NO_VIRGL |
+ int rc = virgl_renderer_init(cookie, VIRGL_RENDERER_NO_VIRGL |
   VIRGL_RENDERER_NEPTUNE | VIRGL_RENDERER_RENDER_SERVER |
   VIRGL_RENDERER_USE_EXTERNAL_BLOB, cb);
+ if (rc) return rc;
+ rc = virgl_renderer_context_suspend(1);
+ if (rc == 0) {
+  rc = virgl_renderer_context_drain(1);
+  (void)virgl_renderer_context_resume(1);
+ }
+ return rc;
 }
 C
 xcrun --sdk iphoneos clang --target=arm64-apple-ios16.0 -isysroot "$SDK" \

@@ -1,10 +1,12 @@
 #include "machine.h"
 
+#include <errno.h>
 #include <mach/mach_time.h>
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "mmu.h"
 #include "sysreg.h"
@@ -256,6 +258,70 @@ void hv_machine_wake(HvMachine *m) {
     if (m->cpu) hv_cpu_wake(m->cpu);
 }
 
+static uint64_t monotonic_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+int hv_machine_pause_guest(HvMachine *m) {
+    if (!m || !hv_self || hv_self->m != m) return -EINVAL;
+    pthread_mutex_lock(&m->stw_mu);
+    if (m->stw_active || m->host_pause_owner) {
+        pthread_mutex_unlock(&m->stw_mu);
+        return -EBUSY;
+    }
+    m->host_pause_owner = hv_self;
+    __atomic_store_n(&m->stw_active, 1, __ATOMIC_SEQ_CST);
+    pthread_mutex_unlock(&m->stw_mu);
+
+    /* The caller is already outside guest execution in the owner-vCPU's
+       event loop. Every other running vCPU must reach stop_the_world and park
+       before GPU memory is read or renderer resources are changed. */
+    hv_machine_kick_all(m);
+    const uint64_t start = monotonic_ns();
+    for (uint32_t spins = 0;; spins++) {
+        int busy = 0;
+        for (int i = 0; i < m->ncpus; i++) {
+            HvCpu *cpu = m->cpus[i];
+            if (cpu && cpu != hv_self &&
+                __atomic_load_n(&cpu->pc_state->active, __ATOMIC_SEQ_CST)) {
+                busy = 1;
+                break;
+            }
+        }
+        if (!busy) return 0;
+        const uint64_t now = monotonic_ns();
+        if (start && now && now - start >= 5000000000ull) {
+            pthread_mutex_lock(&m->stw_mu);
+            if (m->host_pause_owner == hv_self) {
+                m->host_pause_owner = NULL;
+                __atomic_store_n(&m->stw_active, 0, __ATOMIC_SEQ_CST);
+                pthread_cond_broadcast(&m->stw_cv);
+            }
+            pthread_mutex_unlock(&m->stw_mu);
+            hv_machine_kick_all(m);
+            return -ETIMEDOUT;
+        }
+        if (spins > 100) sched_yield();
+    }
+}
+
+int hv_machine_resume_guest(HvMachine *m) {
+    if (!m || !hv_self || hv_self->m != m) return -EINVAL;
+    pthread_mutex_lock(&m->stw_mu);
+    if (m->host_pause_owner != hv_self || !m->stw_active) {
+        pthread_mutex_unlock(&m->stw_mu);
+        return -EPERM;
+    }
+    m->host_pause_owner = NULL;
+    __atomic_store_n(&m->stw_active, 0, __ATOMIC_SEQ_CST);
+    pthread_cond_broadcast(&m->stw_cv);
+    pthread_mutex_unlock(&m->stw_mu);
+    hv_machine_kick_all(m);
+    return 0;
+}
+
 void hv_machine_free(HvMachine *m) {
     hv_jit_region_close(&m->jit);
     for (int i = 0; i < m->nram; i++) {
@@ -303,7 +369,7 @@ int hv_machine_add_mmio(HvMachine *m, uint64_t pa, uint64_t size, void *opaque,
                         uint64_t (*read)(void *, uint64_t, unsigned),
                         void (*write)(void *, uint64_t, uint64_t, unsigned), const char *name) {
     if (m->nmmio == HV_MAX_MMIO) return -1;
-    m->mmio[m->nmmio++] = (HvMmio){pa, size, opaque, read, write, name, 0};
+    m->mmio[m->nmmio++] = (HvMmio){.pa=pa, .size=size, .opaque=opaque, .read=read, .write=write, .name=name};
     return 0;
 }
 
@@ -400,6 +466,19 @@ void *hv_phys_ptr(HvMachine *m, uint64_t pa, uint64_t len) {
     HvRam *r = hv_ram_lookup(m, pa);
     if (!r || pa + len - r->pa > r->size) return NULL;
     return r->host + (pa - r->pa);
+}
+
+/* Optional atomic device operation. The callback owns mapping validation and
+   must keep the mapping alive throughout its compare/exchange. */
+int hv_phys_compare_exchange(HvMachine *m, uint64_t pa, unsigned size,
+                             uint64_t *expected, uint64_t desired) {
+    HvMmio *d = hv_mmio_lookup(m, pa);
+    if (!d || !d->compare_exchange) return 0;
+    if (!size || size > d->size - (pa - d->pa)) return -1;
+    if (!d->self_locked) hv_dev_lock(m);
+    int rc = d->compare_exchange(d->opaque, pa - d->pa, size, expected, desired);
+    if (!d->self_locked) hv_dev_unlock(m);
+    return rc;
 }
 
 /* MMIO is accessed in naturally sized pieces of at most 8 bytes. */

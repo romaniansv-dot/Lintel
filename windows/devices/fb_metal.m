@@ -129,18 +129,20 @@ static NSString *const kFbShaderSource =
     @autoreleasepool {
         const uint8_t *px = NULL;
         uint32_t w = 0, h = 0, stride = 0;
-        if (hv_fb_display_get_frame(fb, &px, &w, &h, &stride) != 0) return;
+        if (hv_fb_display_lock_frame(fb, &px, &w, &h, &stride) != 0) return;
 
         os_unfair_lock_lock(&lock);
         CAMetalLayer *curLayer = layer;
         if (!curLayer || !device || !pipeline || !queue) {
             os_unfair_lock_unlock(&lock);
+            hv_fb_display_unlock_frame(fb);
             return;
         }
 
         CGSize dsize = curLayer.drawableSize;
         if (dsize.width < 4 || dsize.height < 4) {
             os_unfair_lock_unlock(&lock);
+            hv_fb_display_unlock_frame(fb);
             return;
         }
 
@@ -152,6 +154,7 @@ static NSString *const kFbShaderSource =
         unsigned inputBoost = atomic_load_explicit(&input_refresh_ticks, memory_order_relaxed);
         if (!inputBoost && hval == stripeHashes[stripe] && !sizeChanged && fill == lastFill && sharp == lastSharp && texW == w && texH == h) {
             os_unfair_lock_unlock(&lock);
+            hv_fb_display_unlock_frame(fb);
             return;
         }
 
@@ -170,6 +173,9 @@ static NSString *const kFbShaderSource =
                    mipmapLevel:0
                      withBytes:px
                    bytesPerRow:stride];
+        /* GPU frame storage can now be replaced; Metal has copied these bytes
+         * into its texture. Keep the lock only through that synchronous upload. */
+        hv_fb_display_unlock_frame(fb);
 
         id<CAMetalDrawable> drawable = [curLayer nextDrawable];
         if (!drawable) {
@@ -238,13 +244,14 @@ int hv_fb_save_png(HvFbDisplay *fb, const char *path) {
     if (!fb || !path) return -1;
     const uint8_t *px = NULL;
     uint32_t w = 0, h = 0, stride = 0;
-    if (hv_fb_display_get_frame(fb, &px, &w, &h, &stride) != 0) return -1;
+    if (hv_fb_display_lock_frame(fb, &px, &w, &h, &stride) != 0) return -1;
 
     @autoreleasepool {
         size_t total = (size_t)stride * h;
         uint8_t *copy = malloc(total);
-        if (!copy) return -1;
+        if (!copy) { hv_fb_display_unlock_frame(fb); return -1; }
         memcpy(copy, px, total);
+        hv_fb_display_unlock_frame(fb);
         /* Ensure alpha byte is 0xff (XRGB8888 leaves X=0x00) */
         for (uint32_t y = 0; y < h; y++) {
             uint8_t *row = copy + (size_t)y * stride;

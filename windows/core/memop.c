@@ -489,9 +489,14 @@ static int do_atomic(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint64_
             old = s & mask;
             cas_host(host, size, &old, desired);
         } else {
-            old = 0;
-            if (hv_phys_read(cpu->m, pa, &old, bytes)) goto external;
-            if (old == (s & mask) && hv_phys_write(cpu->m, pa, &desired, bytes)) goto external;
+            old = s & mask;
+            int rc = hv_phys_compare_exchange(cpu->m, pa, bytes, &old, desired);
+            if (rc < 0) goto external;
+            if (!rc) {
+                old = 0;
+                if (hv_phys_read(cpu->m, pa, &old, bytes)) goto external;
+                if (old == (s & mask) && hv_phys_write(cpu->m, pa, &desired, bytes)) goto external;
+            }
         }
         set_gpr(cpu, op->rs, old);
         return 0;
@@ -501,10 +506,24 @@ static int do_atomic(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint64_
         while (!cas_host(host, size, &old, atomic_result(op->atomic_op, size, old, s))) {
         }
     } else {
+        /* Read using a no-op CAS, then retry if a concurrent renderer changed
+           the word. A device may revoke its mapping between attempts. */
         old = 0;
-        if (hv_phys_read(cpu->m, pa, &old, bytes)) goto external;
-        uint64_t n = atomic_result(op->atomic_op, size, old, s);
-        if (hv_phys_write(cpu->m, pa, &n, bytes)) goto external;
+        int rc = hv_phys_compare_exchange(cpu->m, pa, bytes, &old, 0);
+        if (rc < 0) goto external;
+        if (rc) {
+            for (;;) {
+                uint64_t before = old;
+                uint64_t n = atomic_result(op->atomic_op, size, before, s);
+                rc = hv_phys_compare_exchange(cpu->m, pa, bytes, &old, n);
+                if (rc <= 0) goto external;
+                if (old == before) break;
+            }
+        } else {
+            if (hv_phys_read(cpu->m, pa, &old, bytes)) goto external;
+            uint64_t n = atomic_result(op->atomic_op, size, old, s);
+            if (hv_phys_write(cpu->m, pa, &n, bytes)) goto external;
+        }
     }
     set_gpr(cpu, op->rt, old & mask);
     return 0;
@@ -535,12 +554,18 @@ static int do_casp(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint64_t 
         o0 = (uint64_t)old;
         o1 = (uint64_t)(old >> 64);
     } else {
-        uint8_t buf[16] = {0};
-        if (hv_phys_read(cpu->m, pa, buf, esize) || hv_phys_read(cpu->m, pa + esize, buf + esize, esize)) goto external;
-        o0 = le(buf, esize);
-        o1 = le(buf + esize, esize);
-        if (o0 == c0 && o1 == c1) {
-            if (hv_phys_write(cpu->m, pa, &n0, esize) || hv_phys_write(cpu->m, pa + esize, &n1, esize)) goto external;
+        uint64_t old = esize == 4 ? c0 | c1 << 32 : 0;
+        int rc = hv_phys_compare_exchange(cpu->m, pa, bytes, &old, esize == 4 ? n0 | n1 << 32 : 0);
+        if (rc < 0) goto external;
+        if (rc && esize != 4) goto external; /* no 128-bit device CAS */
+        if (rc) { o0 = old & mask; o1 = old >> 32; }
+        else {
+            uint8_t buf[16] = {0};
+            if (hv_phys_read(cpu->m, pa, buf, esize) || hv_phys_read(cpu->m, pa + esize, buf + esize, esize)) goto external;
+            o0 = le(buf, esize); o1 = le(buf + esize, esize);
+            if (o0 == c0 && o1 == c1) {
+                if (hv_phys_write(cpu->m, pa, &n0, esize) || hv_phys_write(cpu->m, pa + esize, &n1, esize)) goto external;
+            }
         }
     }
     set_gpr(cpu, op->rs, o0);
@@ -575,7 +600,18 @@ static int do_exclusive(HvCpu *cpu, const HvMemOp *op, uint64_t va, int el, uint
     int ok = 0;
     if (cpu->excl_addr == va && cpu->excl_size == bytes) {
         if (!host) {
-            ok = !hv_phys_write(cpu->m, pa, &n0, esize) && (!pair || !hv_phys_write(cpu->m, pa + esize, &n1, esize));
+            uint64_t expect = cpu->excl_val[0];
+            if (pair && esize == 4) expect |= cpu->excl_val[1] << 32;
+            uint64_t prior = expect;
+            uint64_t desired = n0 | (pair && esize == 4 ? n1 << 32 : 0);
+            int rc = hv_phys_compare_exchange(cpu->m, pa, bytes, &expect, desired);
+            if (rc < 0) {
+                cpu->excl_addr = ~0ull;
+                hv_raise_abort(cpu, 0, va, HV_FSC_EXTERNAL, 1, 0, pc);
+                return 1;
+            }
+            ok = rc ? expect == prior :
+                 (!hv_phys_write(cpu->m, pa, &n0, esize) && (!pair || !hv_phys_write(cpu->m, pa + esize, &n1, esize)));
         } else if (!pair) {
             uint64_t expect = cpu->excl_val[0];
             ok = cas_host(host, op->size, &expect, n0);

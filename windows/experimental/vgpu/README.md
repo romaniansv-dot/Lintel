@@ -1,6 +1,11 @@
 # Experimental guest virtual GPU transport
 
-This is the next implementation stage after the Neptune bridge/fence work. It adds an actual modern VirtIO PCI GPU control/cursor queue frontend and a bounded 3D packet decoder. It is not instantiated by Lintel's production board and does **not** provide working Windows 3D acceleration.
+This is an experimental Windows ARM64 guest 3D path: VirtIO GPU transport,
+Neptune/virglrenderer, iPhone DXMT, a shared blob aperture, and validated
+BGRA/BGRX frame copy into the existing Metal display. The iOS VM startup path
+enables it only after the bundled renderer/backend, ABI, controller, aperture,
+and quiescence initialization succeeds. It has not been tested on a physical
+iPhone/iPad or proven to render a Windows guest frame.
 
 ## Implemented
 
@@ -20,13 +25,51 @@ The protocol-bring-up binding `lintel_vgpu_bind_neptune_for_bringup` connects th
 
 Binding requires a ready, exclusively owned Neptune bridge with no live contexts or pending callbacks, and must happen before queue enable/driver startup. The renderer must outlive the GPU. All backend entry points and callback forwarding must run on the same serialized device event loop. GPU PCI accesses and polling share the frontend lock; callbacks must not re-enter the GPU. Never invoke bridge callbacks directly from an unrelated GPU worker thread; enqueue them onto the owner loop.
 
-**This bring-up binding intentionally does not change feature bits or advertised capset count.** It exists for protocol development and the integration harness, not as a Windows-driver enable switch. Normal creation exposes only `VIRTIO_F_VERSION_1`, one scanout, zero capsets, and no VIRGL/CONTEXT_INIT/RESOURCE_BLOB feature. Standard drivers will not select a 3D path. Unsupported blob/resource commands return errors rather than pretending to succeed.
+An additional `lintel_vgpu_bind_device_for_bringup` connects the unified blob
+controller to the same queues, exclusively: it accepts unfenced display-mode
+discovery, validates one-plane BGRA8/BGRX8 `SET_SCANOUT_BLOB`, and copies a
+flushed shareable host texture into a synchronous host callback. The iOS
+framebuffer adapter copies that snapshot into a lifetime-locked buffer consumed
+by the existing Metal layer presenter. It rejects 2D resources/cursor use
+rather than sharing resource IDs unsafely. The owner loop pauses other guest
+vCPUs before servicing queues; patched Neptune suspends ring/async workers and
+the DXMT hook waits for accepted GPU work before blob mapping/copy. This remains
+experimental: driver/device failure propagation and real-device validation are
+not complete. See `DEVICE_CONTROL.md` for the lifecycle contract.
+
+Normal GPU creation remains 2D-only: one scanout, zero capsets, and no
+VIRGL/CONTEXT_INIT/RESOURCE_BLOB advertisement. The explicit iOS bring-up path
+advertises those features and Neptune capset 7 only after backend preflight,
+renderer initialization, controller binding, shared aperture attachment, and
+quiescence setup all succeed. If any startup check fails, 3D remains
+unadvertised. Negotiation and a successful host call are not proof that the
+guest driver starts or that a real GPU draw occurred.
 
 A successful renderer timeline is still not hardware proof: Neptune CPU timelines, including ring zero, may retire without GPU execution. The hardware-only Windows Direct3D probe from the preceding branch must eventually be run inside the actual VM and correlated with a host Metal GPU capture.
 
+## Native renderer integration (experimental)
+
+`device_virgl.c` connects the unified controller's context, blob, submission and fence operations to the pinned virglrenderer public API. `virgl_runtime.c` can initialize the process-global renderer in Neptune thread-server mode, preflight the configured DXMT image and its directx-native ABI, bind the controller and its host-visible aperture, and shut down in ownership order. `fence_mailbox.c` queues native callbacks without re-entering the GPU lock; the owner loop pumps them and a queue overflow quarantines the device instead of fabricating completions.
+
+The runtime now routes the controller's quiesce callbacks into patched Neptune
+ring/async-worker suspension and the DXMT immediate-context GPU-idle export.
+When bound, VirtIO queue notifications and resets are deferred to CPU 0's
+owner-loop callback; it pauses other guest vCPUs before it locks devices or
+services GPU work. Callers must provide stable guest RAM pinning and a
+synchronous blob presentation callback. Before any renderer/capset call, the
+caller must configure the three NPT backend library paths and NPT_BACKEND as
+documented in `virgl_runtime.h`; D3D12/capset overrides are refused. A validated
+library/ABI and successful initialization do not prove a D3D device or GPU
+draw. Renderer callback delivery, API binding, ABI rejection, reset failure and
+cleanup are tested using fake native exports and a fake DXMT library, not a
+physical GPU. The experimental app build now wires startup, guest-vCPU pause,
+aperture, and display copy. A separate Windows job builds a test-signed native
+ARM64 WDDM/Neptune driver package; guest installation and hardware rendering
+remain unverified.
+
 ## Output and lifecycle contract
 
-Frame/cursor callbacks receive pointers valid **only until the callback returns**. They must copy/consume the pixels synchronously, must not retain resource pointers, and must not re-enter the device. A NULL pointer means blank/hide. Connecting these callbacks to a lifetime-safe Metal scanout is still required. Existing RAMFB presentation is not silently repurposed or replaced.
+Frame/cursor callbacks receive pointers valid **only until the callback returns**. They must copy/consume the pixels synchronously, must not retain resource pointers, and must not re-enter the device. The blob path suspends and drains all contexts before temporary renderer mapping; the framebuffer adapter copies BGRA/BGRX snapshots into storage protected against concurrent Metal upload/replacement. A NULL pointer blanks GPU scanout and falls back to RAMFB. This adapter is used by the experimental iOS VM startup path.
 
 Before destroying the GPU, stop polling and guest PCI callbacks and detach its PCI slot. Do not close/reinitialize an attached renderer while the frontend still owns pending commands; reset the frontend first. Neither board registration nor a renderer startup thread is added by this patch.
 
@@ -38,26 +81,29 @@ From the repository root:
 sh windows/experimental/vgpu/run_tests.sh
 ```
 
-The suite compiles the actual shared VirtIO parser, GPU resource/control implementation, PCI BAR handlers, queue frontend, Neptune bridge and 3D decoder. The engine RAM lookup and PCI registration/IRQ edges are stubbed; renderer calls in these tests are mocked. This is not a Windows guest or GPU execution test.
+The suite compiles the shared VirtIO parser, GPU resource/control implementation, PCI BAR handlers, queue frontend, Neptune bridge and 3D decoder. One Linux test also exercises actual guest instruction emulation through physical MMIO and low/high PCI windows to the GPU aperture, while mocking the MMU, GIC, JIT and native renderer. The other transport harness stubs engine RAM and PCI registration/IRQ edges. This is not a Windows guest or GPU execution test.
 
 Current local results:
 
-- 41 transport integration cases: scatter/gather, transfer/scanout/cursor, response safety, aggregate memory budget, ring wraparound, bounded drain, malformed rings, reset cleanup, actual queued Neptune submissions, deferred replies, retained-descriptor ownership, inline retirement, stale callbacks, outstanding-head reuse, and queue remap rejection.
+- 58 transport integration cases: scatter/gather, transfer/scanout/cursor, response safety, aggregate memory budget, ring wraparound, bounded drain, malformed rings, reset cleanup, actual queued Neptune submissions, deferred replies, retained-descriptor ownership, inline retirement, stale callbacks, outstanding-head reuse, and queue remap rejection.
 - 25 Neptune packet/deferred-response cases: capsets, context validation, command lengths/flags, ticket uniqueness, backpressure, cancellation, poisoned contexts, stale callbacks, and accepted-but-unfenced failure handling.
+- 3349/3350 unified controller contract checks plus framebuffer adapter tests for BGRA/BGRX copies, alpha normalization, bounds and blanking.
 - Existing 2D resource and control regression executables.
 
 GitHub Actions additionally runs UBSan and compiles the new sources for ARM64 iPhone against the **real** engine headers and Apple SDK. Passing CI is not proof of end-to-end guest graphics.
 
 ## Still required for real Windows 3D
 
-1. Neptune blob/resource creation, attachment, import/export and coherent lifetime tracking.
-2. Guest-visible host-memory aperture mapping/unmapping and resource/texture sharing.
-3. Matching Windows ARM64 graphics drivers and proper driver/feature negotiation.
-4. A supported in-process iOS renderer/Metal integration; the inspected upstream macOS proxy/helper-process setup is not a drop-in iOS backend.
-5. Production board/device registration, scheduling and failure recovery after all prerequisites are implemented.
-6. Signed device build, Windows guest draw/readback and physical host GPU validation.
+1. Verify the exported DXMT shared texture's CPU mapping is linear and coherent
+   for the WDDM-provided format, stride, and offset on physical iOS hardware.
+2. Install the matching test-signed Windows ARM64 graphics driver in a
+   disposable guest and verify a hardware-only D3D11 draw/readback.
+3. Validate renderer disconnect/device-loss reporting, failed Metal work
+   propagation, app teardown, and GPU scanout on real iPhone/iPad hardware.
 
-Do not merge this as a completed GPU feature or label the app “Windows 3D accelerated.”
+Do not label this as validated or generally supported Windows 3D acceleration.
+The build packages the experimental path and a matching test-signed guest
+driver; no Windows guest rendering or physical GPU execution has been verified.
 
 ## Shared-memory aperture primitive
 
@@ -65,4 +111,6 @@ Do not merge this as a completed GPU feature or label the app “Windows 3D acce
 
 Scalar little-endian reads/writes support widths 1/2/4/8. Aligned shared command-ring words use host acquire/release atomics; unaligned accesses are bytewise, not word-atomic. Unmapped space, page padding and accesses crossing a blob's actual byte extent cannot expose adjacent host data. The owning device lock must serialize map changes and MMIO accesses, and the aperture entry must be removed before the renderer unmaps/frees its host pointer. This primitive does not take ownership or make an untrusted host pointer safe by itself.
 
-There are 22 additional mapping/access regression cases, including 100000 producer/renderer-reader publication checks. These exercise CPU shared-memory ordering, **not GPU completion or Windows rendering**. The primitive is compiled/tested but does not yet register a PCI shared-memory BAR or advertise RESOURCE_BLOB; the `blob_window` adapter connects it to the blob-resource manager, but real VM RAM pinning, guest packet/context ownership and failure-aware teardown still need integration.
+The engine's existing exclusive-load/store model compares the previously loaded value at store time; it does not model an architectural exclusive monitor or detect a renderer write that changes a word and then changes it back (ABA). The new device compare/exchange preserves that limitation. Therefore the exclusive path is not yet a proof of full Arm LL/SC correctness for shared GPU memory and must be resolved or shown unnecessary for the actual guest driver before production enablement.
+
+An opt-in bring-up binding adds a 64-bit host-visible PCI shared-memory BAR and capability, using the same aperture as the blob window. It does not enable the RESOURCE_BLOB feature, register the GPU on the production board, provide a scanout, or implement real renderer/GPU quiescence. Aligned 1/2/4/8-byte accesses use true host compare/exchange through guest CAS, RMW and exclusive-store emulation; 16-byte GPU atomics fail closed. Map/unmap and accesses must share the device lock. Tests cover contention with a simulated renderer thread and guest instructions through the PCI bus; they do **not** demonstrate Windows rendering or GPU completion.

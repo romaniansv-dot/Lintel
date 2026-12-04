@@ -66,6 +66,12 @@ int nb_detach(NbStore *, NbToken context, NbToken resource);
 int nb_map(NbStore *, NbToken resource, uint64_t offset, uint32_t *map_info);
 int nb_unmap(NbStore *, NbToken resource);
 int nb_unref(NbStore *, NbToken resource);
+/* Maps a HOST3D+SHAREABLE object only for the duration of the synchronous
+ * visitor. This does not require the guest MAPPABLE flag. cleanup_failed is
+ * set if renderer unmap failed and the store must retain the mapping. */
+int nb_visit_shareable(NbStore *, NbToken resource,
+                       int (*visit)(void *, const void *, uint64_t),
+                       void *opaque, int *cleanup_failed);
 /* Cleanup can fail: mappings, pins, tokens, and contexts remain owned for retry.
  * Call before renderer reset/cleanup or bridge context destruction. Never free
  * RAM/aperture or reset the renderer after a failed cleanup. Quiesce in-flight

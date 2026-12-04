@@ -1,5 +1,6 @@
 #include "virtio.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,8 +32,10 @@ static void add_cap(HvVirtio *v, uint8_t at, uint8_t next, uint8_t type, uint32_
     }
 }
 
-static void reset(HvVirtio *v) {
+static void reset_state(HvVirtio *v) {
     if (v->reset) v->reset(v);
+    v->reset_blocked = 0;
+    v->reset_pending = 0;
     v->driver_features = 0;
     v->dfsel = v->gfsel = 0;
     v->status = 0;
@@ -40,6 +43,25 @@ static void reset(HvVirtio *v) {
     v->qsel = 0;
     for (int i = 0; i < v->nq; i++) v->q[i] = (HvVirtq){.size = HV_VIRTQ_MAX_SIZE};
     hv_pci_set_intx(&v->pci, 0);
+}
+
+static void reset(HvVirtio *v) {
+    if (v->reset_pending) return;
+    int rc=v->prepare_reset ? v->prepare_reset(v) : 0;
+    if (rc == -EINPROGRESS) {
+        v->reset_pending = 1;
+        return;
+    }
+    if (rc) {
+        /* Keep queue ownership intact and prevent guest reconfiguration or
+         * completion publication until the backend can actually clean up. */
+        v->reset_blocked = 1;
+        v->status |= 0x40;
+        v->isr |= 2;
+        hv_pci_set_intx(&v->pci, 1);
+        return;
+    }
+    reset_state(v);
 }
 
 static uint64_t common_read(HvVirtio *v, uint64_t off) {
@@ -77,6 +99,9 @@ static void set64(uint64_t *f, uint64_t off, uint64_t v, unsigned size) {
 static int broken_ring(HvVirtio *v);
 static void common_write(HvVirtio *v, uint64_t off, uint64_t val, unsigned size) {
     HvVirtq *q = v->qsel < v->nq ? &v->q[v->qsel] : NULL;
+    /* While quarantined the sole permissible write is a reset retry. */
+    if ((v->reset_blocked || v->reset_pending) &&
+        !(off == 0x14 && (uint8_t)val == 0)) return;
     if(v->strict_queues && q && q->enabled &&
        (off==0x18 || (off>=0x20 && off<=0x34) || (off==0x1c && val!=1))) {
         (void)broken_ring(v);return;
@@ -92,7 +117,7 @@ static void common_write(HvVirtio *v, uint64_t off, uint64_t val, unsigned size)
         break;
     case 0x14:
         if ((uint8_t)val == 0) reset(v);
-        else v->status = (uint8_t)val;
+        else v->status = (uint8_t)val | (v->strict_queues ? (v->status & 0x40) : 0);
         break;
     case 0x16: v->qsel = (uint16_t)val; break;
     case 0x18:
@@ -138,6 +163,7 @@ static uint64_t bar_read(HvPciDev *d, int bar, uint64_t off, unsigned size) {
 static void bar_write(HvPciDev *d, int bar, uint64_t off, uint64_t val, unsigned size) {
     HvVirtio *v = d->opaque;
     if (bar != BAR) return;
+    if ((v->reset_blocked || v->reset_pending) && off >= DEVICE) return;
     if (off < ISR) {
         common_write(v, off, val, size);
     } else if (off >= DEVICE && off < NOTIFY) {
@@ -167,6 +193,21 @@ void hv_virtio_init(HvVirtio *v, HvMachine *m, int device_id, uint32_t class_cod
     reset(v);
 }
 
+int hv_virtio_reset_complete(HvVirtio *v) {
+    if(!v || !v->reset_pending) return -EINVAL;
+    reset_state(v);
+    return 0;
+}
+
+void hv_virtio_reset_fail(HvVirtio *v) {
+    if(!v || !v->reset_pending) return;
+    v->reset_pending=0;
+    v->reset_blocked=1;
+    v->status|=0x40;
+    v->isr|=2;
+    hv_pci_set_intx(&v->pci,1);
+}
+
 void hv_virtio_interrupt(HvVirtio *v) {
     v->isr |= 1;
     hv_pci_set_intx(&v->pci, 1);
@@ -174,10 +215,14 @@ void hv_virtio_interrupt(HvVirtio *v) {
 
 /* Invalid rings must not advance or replace an outstanding asynchronous
  * request. Request a device reset and notify the driver via config interrupt. */
-static int broken_ring(HvVirtio *v) {
+void hv_virtio_needs_reset(HvVirtio *v) {
+    if (!v) return;
     v->status |= 0x40; /* DEVICE_NEEDS_RESET */
     v->isr |= 2;
     hv_pci_set_intx(&v->pci, 1);
+}
+static int broken_ring(HvVirtio *v) {
+    hv_virtio_needs_reset(v);
     return -1;
 }
 
@@ -297,11 +342,13 @@ static int legacy_virtq_pop(HvVirtio *v, int qi, HvVirtqElem *e) {
 
 int hv_virtq_pop(HvVirtio *v,int qi,HvVirtqElem *e) {
     if (!v || !e || qi < 0 || qi >= v->nq || qi >= HV_VIRTQ_MAX) return -1;
+    if (v->reset_blocked || v->reset_pending) return 0;
     return v->strict_queues ? strict_virtq_pop(v,qi,e) : legacy_virtq_pop(v,qi,e);
 }
 
 void hv_virtq_push(HvVirtio *v, int qi, const HvVirtqElem *e, uint32_t written) {
     if (!v || !e || qi < 0 || qi >= v->nq || qi >= HV_VIRTQ_MAX) return;
+    if (v->reset_blocked || v->reset_pending) return;
     HvVirtq *q = &v->q[qi];
     if(v->strict_queues && ((v->status&0xc0) ||
        !strict_guest_writable(v,q->used,4u+8u*q->size))) {
@@ -331,6 +378,7 @@ void hv_virtq_push(HvVirtio *v, int qi, const HvVirtqElem *e, uint32_t written) 
 }
 
 static uint32_t copy(HvVirtio *v, const HvVirtqElem *e, int writable, uint32_t off, uint8_t *buf, uint32_t len) {
+    if (v->reset_blocked || v->reset_pending) return 0;
     uint32_t done = 0;
     for (int s = 0; s < e->nseg && done < len; s++) {
         const HvVirtqSeg *g = &e->seg[s];

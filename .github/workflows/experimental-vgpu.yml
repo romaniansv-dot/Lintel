@@ -5,11 +5,17 @@ on:
     paths:
       - 'windows/experimental/**'
       - 'windows/devices/virtio.*'
+      - 'windows/devices/pcie.*'
+      - 'windows/core/machine.*'
+      - 'windows/core/memop.*'
       - '.github/workflows/experimental-vgpu.yml'
   pull_request:
     paths:
       - 'windows/experimental/**'
       - 'windows/devices/virtio.*'
+      - 'windows/devices/pcie.*'
+      - 'windows/core/machine.*'
+      - 'windows/core/memop.*'
       - '.github/workflows/experimental-vgpu.yml'
 concurrency:
   group: experimental-vgpu-${{ github.head_ref || github.ref_name }}
@@ -46,6 +52,15 @@ jobs:
           ref: dd0652b13e589c4c124ea79123a3adcd85173f4f
           path: upstream-virgl
           persist-credentials: false
+      - name: Check out pinned directx-native ABI headers
+        uses: actions/checkout@v4
+        with:
+          repository: osy/directx-native
+          ref: 942bd55dc51c06ec6b905bbf64ebab8e913aed43
+          path: upstream-directx-native
+          persist-credentials: false
+      - name: Apply native Neptune worker-quiescence API
+        run: git -C upstream-virgl apply "$GITHUB_WORKSPACE/ci/ios-neptune/patches/virgl-renderer-gpu-quiescence.patch"
       - name: Compile transport with real ARM64 iPhone SDK and engine headers
         shell: bash
         run: |
@@ -55,15 +70,23 @@ jobs:
           sdk=$(xcrun --sdk iphoneos --show-sdk-path)
           cc=$(xcrun --sdk iphoneos --find clang)
           files=(
+            windows/core/machine.c
+            windows/core/memop.c
+            windows/devices/pcie.c
             windows/devices/virtio.c
+            windows/devices/fb_display.c
             windows/experimental/gpu2d/gpu2d.c
             windows/experimental/gpu2d/control.c
             windows/experimental/neptune/neptune_bridge.c
             windows/experimental/vgpu/neptune_control.c
             windows/experimental/vgpu/device_control.c
+            windows/experimental/vgpu/device_virgl.c
             windows/experimental/vgpu/vgpu.c
+            windows/experimental/vgpu/fence_mailbox.c
+            windows/experimental/vgpu/virgl_runtime.c
             windows/experimental/vgpu/aperture.c
             windows/experimental/vgpu/blob_window.c
+            windows/experimental/vgpu/fb_present.c
             windows/experimental/neptune/blob_resources.c
             windows/experimental/neptune/blob_virgl.c
           )
@@ -71,6 +94,6 @@ jobs:
             "$cc" -arch arm64 -isysroot "$sdk" -miphoneos-version-min=17.0 \
               -std=c11 -Wall -Wextra -Werror \
               -Iwindows/core -Iwindows/host -Iwindows/devices -Iwindows/experimental/vgpu \
-              -Iupstream-virgl/src -I/tmp/vgpu-objects \
+              -Iupstream-virgl/src -Iupstream-directx-native/include -I/tmp/vgpu-objects \
               -c "$source" -o "/tmp/vgpu-objects/$(basename "$source").o"
           done

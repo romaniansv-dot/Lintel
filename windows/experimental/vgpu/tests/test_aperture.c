@@ -18,6 +18,11 @@ static void *renderer_reader(void *unused) {
         if(tail==100000) return NULL;
     }
 }
+static void *renderer_increment(void *unused) {
+    (void)unused;
+    for(unsigned i=0;i<100000;i++) __atomic_fetch_add((uint32_t *)data,1,__ATOMIC_SEQ_CST);
+    return NULL;
+}
 int main(void) {
     LintelGpuAperture a={0};uint64_t generation=0,other=0;
     data=malloc(8192);assert(data && !((uintptr_t)data&7));memset(data,0,8192);
@@ -64,6 +69,32 @@ int main(void) {
         lintel_aperture_write(&a,0,i,8);lintel_aperture_write(&a,8,i,4);
     }
     assert(!pthread_join(reader,NULL));cases++;
+    /* Both sides contend on the same host word: a frontend mutex cannot
+     * serialize the renderer, so this must use a real atomic exchange. */
+    __atomic_store_n((uint32_t *)data,0,__ATOMIC_SEQ_CST);
+    pthread_t worker;assert(!pthread_create(&worker,NULL,renderer_increment,NULL));
+    for(unsigned i=0;i<100000;i++) {
+        uint64_t expected=0;
+        for(;;) {
+            uint64_t before=expected;
+            int exchanged=lintel_aperture_compare_exchange(&a,0,4,&expected,before+1);
+            assert(exchanged>=0);
+            if(exchanged) break;
+        }
+    }
+    assert(!pthread_join(worker,NULL));
+    assert(__atomic_load_n((uint32_t *)data,__ATOMIC_SEQ_CST)==200000);cases++;
+    for(unsigned width=1;width<=8;width*=2) {
+        lintel_aperture_write(&a,16,7,width);uint64_t e=8;
+        assert(lintel_aperture_compare_exchange(&a,16,width,&e,9)==0 && e==7);
+        assert(lintel_aperture_compare_exchange(&a,16,width,&e,9)==1);
+        assert(lintel_aperture_read(&a,16,width)==9);
+    }cases++;
+    uint64_t e=1;
+    assert(lintel_aperture_compare_exchange(&a,1,4,&e,2)<0 &&
+           lintel_aperture_compare_exchange(&a,8192,4,&e,2)<0 &&
+           lintel_aperture_compare_exchange(&a,0,16,&e,2)<0 &&
+           lintel_aperture_compare_exchange(&a,0,4,NULL,2)<0);cases++;
     a.next_generation=UINT64_MAX;
     assert(lintel_aperture_install(&a,2,8192,data,8,8192,&other)<0);
     lintel_aperture_reset(&a);assert(lintel_aperture_install(&a,1,0,data,8,8192,&other)<0);cases++;

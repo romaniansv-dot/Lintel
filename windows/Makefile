@@ -73,14 +73,24 @@ $(B):
 IOS_SDK = $(shell xcrun --sdk iphoneos --show-sdk-path)
 IOS_CC = xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=17.0 -isysroot $(IOS_SDK)
 IOS_SLIRP_INC ?= ios/deps/include/slirp
-IOS_CFLAGS = -std=c11 -Wall -Wextra -O2 -g -Icore -Ihost -Idevices -I$(IOS_SLIRP_INC)
+IOS_CFLAGS = -std=c11 -Wall -Wextra -O2 -g -DVIRGL_RENDERER_UNSTABLE_APIS=1 \
+             -Icore -Ihost -Idevices -I$(IOS_SLIRP_INC) \
+             -Iexperimental/gpu2d -Iexperimental/neptune -Iexperimental/vgpu \
+             -Iios/deps/include -Iios/deps/include/virgl -Iios/deps/include/directx-native
 IOS_OBJCFLAGS = -fobjc-arc -Wall -Wextra -O2 -g -Icore -Ihost -Idevices
 IB = build/ios
 
+IOS_GPU_C_SRC = experimental/gpu2d/gpu2d.c experimental/gpu2d/control.c \
+                experimental/neptune/blob_resources.c experimental/neptune/neptune_bridge.c \
+                experimental/vgpu/neptune_control.c experimental/vgpu/device_control.c \
+                experimental/vgpu/device_virgl.c experimental/vgpu/vgpu.c \
+                experimental/vgpu/fence_mailbox.c experimental/vgpu/virgl_runtime.c \
+                experimental/vgpu/aperture.c experimental/vgpu/blob_window.c \
+                experimental/vgpu/fb_present.c
 IOS_C_SRC = $(wildcard core/*.c) \
             host/jit_region.c host/disk.c host/winvm.c host/net_slirp.c host/share.c \
             host/audio_mac.c host/hvsparse.c host/prof_ios.c \
-            $(wildcard devices/*.c)
+            $(wildcard devices/*.c) $(IOS_GPU_C_SRC)
 IOS_OBJ = $(patsubst %.c,$(IB)/%.o,$(IOS_C_SRC)) $(IB)/host/enter.o $(IB)/devices/fb_metal.o
 
 $(IB)/core/mmu.o: core/mmu.c core/*.h host/*.h devices/*.h

@@ -102,10 +102,14 @@ static uint64_t tick_locked(HvMachine *m, HvCpu *cpu) {
 }
 
 static uint64_t tick(HvMachine *m, HvCpu *cpu) {
-    if (cpu->index != 0) return hv_timer_update(((HvWinVirt *)m->tick_opaque)->gic, cpu);
+    HvWinVirt *b=m->tick_opaque;
+    if (cpu->index != 0) return hv_timer_update(b->gic, cpu);
     hv_dev_lock(m);
     uint64_t deadline = tick_locked(m, cpu);
     hv_dev_unlock(m);
+    /* GPU queue service can pause all guest vCPUs, so it must run outside
+     * dev_mu. The CPU-0 event loop is the only legal caller. */
+    if (b->owner_poll) b->owner_poll();
     return deadline;
 }
 

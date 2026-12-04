@@ -15,6 +15,7 @@
 #include <math.h>
 #include <os/lock.h>
 #include <sys/stat.h>
+#include <stdlib.h>
 
 static WinIOSBridge *s_shared_bridge = nil;
 
@@ -489,6 +490,22 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
 
     _configuredRamMB = ramMB;
     _configuredCPUs = _requestedCPUs;
+
+    NSString *dxmtPath = [[[NSBundle mainBundle].bundlePath
+        stringByAppendingPathComponent:@"Frameworks"]
+        stringByAppendingPathComponent:@"libdxmt-native.dylib"];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:dxmtPath]) {
+        const char *nativeDXMT = dxmtPath.fileSystemRepresentation;
+        setenv("NPT_BACKEND", "dxmt", 1);
+        setenv("NPT_D3D11_LIBRARY_PATH", nativeDXMT, 1);
+        setenv("NPT_DXGI_LIBRARY_PATH", nativeDXMT, 1);
+        setenv("NPT_D3D12_LIBRARY_PATH", nativeDXMT, 1);
+    } else {
+        unsetenv("NPT_BACKEND");
+        unsetenv("NPT_D3D11_LIBRARY_PATH");
+        unsetenv("NPT_DXGI_LIBRARY_PATH");
+        unsetenv("NPT_D3D12_LIBRARY_PATH");
+    }
 
     HvWinVmConfig cfg = {
         .code_fd = codePath.fileSystemRepresentation,

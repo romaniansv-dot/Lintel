@@ -31,6 +31,11 @@ typedef struct HvMmio {
     void (*write)(void *opaque, uint64_t off, uint64_t val, unsigned size);
     const char *name;
     int self_locked;     /* the device takes its own lock (the GIC): no device lock around it */
+    /* Optional atomic compare/exchange: 1 handled, 0 unsupported (legacy
+       MMIO behavior), -1 fault. On 1, expected receives the observed word.
+       Only 1/2/4/8-byte compare-exchanges are representable: a device which
+       owns an unsupported width must return -1 without touching memory. */
+    int (*compare_exchange)(void *opaque, uint64_t off, unsigned size, uint64_t *expected, uint64_t desired);
 } HvMmio;
 
 typedef struct HvBlock {
@@ -253,6 +258,9 @@ typedef struct HvMachine {
     pthread_mutex_t stw_mu;
     pthread_cond_t stw_cv;
     int stw_active;
+    /* A host-side GPU snapshot may park the other guest CPUs while the
+       current vCPU is in its device/event-loop callback. Protected by stw_mu. */
+    HvCpu *host_pause_owner;
     pthread_mutex_t big_mu;
     pthread_cond_t big_cv;
     uint64_t big_next, big_serving;
@@ -283,6 +291,8 @@ int hv_machine_add_mmio(HvMachine *m, uint64_t pa, uint64_t size, void *opaque,
                         uint64_t (*read)(void *, uint64_t, unsigned),
                         void (*write)(void *, uint64_t, uint64_t, unsigned), const char *name);
 
+int hv_phys_compare_exchange(HvMachine *m, uint64_t pa, unsigned size,
+                             uint64_t *expected, uint64_t desired);
 HvRam *hv_ram_lookup(HvMachine *m, uint64_t pa);
 /* Drop the translations made from the RAM page holding pa (it was written, or the guest invalidated it). */
 void hv_invalidate_code(HvMachine *m, uint64_t pa);
@@ -335,5 +345,10 @@ void hv_cpu_kick(HvCpu *cpu);
 /* From any thread: device work is waiting for the CPU thread's tick. Makes a
    running block leave and ends a WFI sleep. */
 void hv_machine_wake(HvMachine *m);
+
+/* Owner-vCPU only: synchronously park every other vCPU at the dispatcher
+   boundary. Call outside dev_mu and device locks, then always resume. */
+int hv_machine_pause_guest(HvMachine *m);
+int hv_machine_resume_guest(HvMachine *m);
 
 #endif

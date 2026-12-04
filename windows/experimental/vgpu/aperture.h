@@ -32,4 +32,10 @@ void lintel_aperture_reset(LintelGpuAperture *);
  * Unaligned accesses are bytewise and are not guaranteed word-atomic. */
 uint64_t lintel_aperture_read(LintelGpuAperture *,uint64_t offset,unsigned width);
 void lintel_aperture_write(LintelGpuAperture *,uint64_t offset,uint64_t value,unsigned width);
+/* True atomic compare/exchange against the renderer's shared host memory.
+ * Returns 1 on exchange, 0 on comparison failure (updates expected), -1 on
+ * invalid, unmapped or unaligned access. Mapping changes and this operation
+ * must use the same owner lock; the renderer may access the bytes concurrently. */
+int lintel_aperture_compare_exchange(LintelGpuAperture *,uint64_t offset,unsigned width,
+                                     uint64_t *expected,uint64_t desired);
 #endif

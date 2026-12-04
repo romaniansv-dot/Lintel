@@ -21,4 +21,6 @@ typedef struct {
 int lintel_blob_window_memory(LintelBlobWindow *,LintelGpuAperture *,void *pin_opaque,
                               int (*pin)(void *,uint64_t,size_t,void **,void **),
                               void (*unpin)(void *,void *),NbMemory *out);
+/* Check that a memory descriptor is exactly this window's adapter. */
+int lintel_blob_window_matches(const LintelBlobWindow *,const NbMemory *);
 #endif

@@ -27,6 +27,7 @@ typedef struct HvWinVmConfig {
     int disk1_writable;       /* Only for a disposable app-owned copy; default read-only. */
     uint32_t display_width, display_height; /* Optional experimental GOP request, boot-time only. */
 } HvWinVmConfig;
+typedef void (*HvWinVmOwnerPoll)(void);
 
 int hv_winvm_create(const HvWinVmConfig *cfg, char *err, size_t errlen);
 void hv_winvm_start(int spawn_cpu0, void (*on_exit)(int reason));
@@ -34,6 +35,9 @@ int hv_winvm_run_cpu0(void);
 void hv_winvm_stop(void);
 void hv_winvm_power_button(void);
 void hv_winvm_flush_disks(void);
+/* Install an owner-loop callback. It runs on CPU 0 with dev_mu released and
+ * may safely request a machine-wide guest pause for experimental GPU work. */
+void hv_winvm_set_owner_poll(HvWinVmOwnerPoll poll);
 
 /* Display & screenshot hooks (any thread) */
 void hv_winvm_set_display_layer(void *ca_metal_layer);
@@ -61,7 +65,7 @@ int hv_winvm_share_up(void);
  * process owner. Unpin does NOT free mappings: all WinVM RAM remains allocated
  * until process exit. Stop is NOT a CPU join/GPU quiescence/cleanup operation.
  * Do not reuse for a remappable/reusable VM or free/mutate the returned raw
- * machine independently. No device/3D feature or RAM aperture is enabled. */
+ * machine independently. These callbacks alone enable no device or aperture. */
 int hv_winvm_pin_guest_ram(void *opaque, uint64_t pa, size_t len,
                           void **host, void **lease);
 void hv_winvm_unpin_guest_ram(void *opaque, void *lease);

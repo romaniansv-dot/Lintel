@@ -13,4 +13,9 @@ HvRam *hv_ram_lookup(HvMachine *,uint64_t);
 typedef struct HvGic HvGic;
 typedef struct HvGicIts HvGicIts;
 void *hv_phys_ptr(HvMachine *,uint64_t,uint64_t);
+void hv_dev_lock(HvMachine *);
+void hv_dev_unlock(HvMachine *);
+void hv_machine_wake(HvMachine *);
+int hv_machine_pause_guest(HvMachine *);
+int hv_machine_resume_guest(HvMachine *);
 #endif
