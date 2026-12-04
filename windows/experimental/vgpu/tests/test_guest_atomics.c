@@ -32,7 +32,7 @@ int hv_phys_write(HvMachine *m,uint64_t pa,const void *p,unsigned n) {
 static void *renderer(void *x) {(void)x;for(int i=0;i<100000;i++) __atomic_fetch_add(memory,1,__ATOMIC_SEQ_CST);return NULL;}
 static void kind(uint32_t insn,HvMemKind k) {HvMemOp o;assert(!hv_mem_decode(insn,&o) && o.kind==k);}
 int main(void) {
-    HvMachine *m=calloc(1,sizeof *m);HvCpu *c=calloc(1,sizeof *c);memory=calloc(1,4096);assert(m && c && memory);
+    HvMachine *m=aligned_alloc(_Alignof(HvMachine),sizeof *m);HvCpu *c=aligned_alloc(_Alignof(HvCpu),sizeof *c);assert(m && c);memset(m,0,sizeof *m);memset(c,0,sizeof *c);memory=calloc(1,4096);assert(m && c && memory);
     c->m=m;c->el=1;m->watch_va=1;uint64_t generation;
     assert(!lintel_aperture_init(&aperture,4096));
     assert(!lintel_aperture_install(&aperture,1,0,memory,4096,4096,&generation));

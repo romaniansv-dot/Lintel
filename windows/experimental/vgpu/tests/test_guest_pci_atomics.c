@@ -24,7 +24,7 @@ void hv_gicv3_pend(HvGic*g,int i){(void)g;(void)i;}
 void hv_gicv3_its_msi(HvGicIts*g,uint32_t d,uint32_t e){(void)g;(void)d;(void)e;}
 void hv_ijc_reset(HvCpu*c,int k){(void)c;(void)k;}
 int main(void){
- HvMachine *m=calloc(1,sizeof *m);HvCpu *c=calloc(1,sizeof *c);uint32_t *shared=calloc(1,4096);assert(m&&c&&shared);
+ HvMachine *m=aligned_alloc(_Alignof(HvMachine),sizeof *m);HvCpu *c=aligned_alloc(_Alignof(HvCpu),sizeof *c);assert(m && c);memset(m,0,sizeof *m);memset(c,0,sizeof *c);uint32_t *shared=calloc(1,4096);assert(m&&c&&shared);
  pthread_mutex_init(&m->dev_mu,NULL);m->watch_va=1;c->m=m;c->el=1;c->x[0]=0x10001000;
  HvPcie *bus=hv_pcie_create(m,NULL,0x20000000,0x100000,0x10000000,0x100000,32);assert(bus);
  LintelVGpu *gpu=lintel_vgpu_create(m,bus,800,600,NULL);assert(gpu);
