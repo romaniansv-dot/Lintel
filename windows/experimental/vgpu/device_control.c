@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 typedef struct {uint32_t id;NbToken token;} DeviceContext;
-typedef struct {uint32_t id,creator,flags;NbToken token;uint64_t size;} DeviceResource;
+typedef struct {uint32_t id,creator,mem,flags;NbToken token;uint64_t size;} DeviceResource;
 struct LintelDeviceControl {
     LintelNeptune bridge;
     LintelNptControl decoder;
@@ -13,6 +13,8 @@ struct LintelDeviceControl {
     DeviceContext contexts[NB_MAX_CONTEXTS];
     DeviceResource resources[NB_MAX_RESOURCES];
     uint64_t aperture_size,alignment;
+    LintelGpuScanout scanout;
+    int scanout_valid;
     int blocked;
 };
 static uint32_t r32(const uint8_t *p) {
@@ -54,7 +56,88 @@ static int resume(LintelDeviceControl *c) {
     }
     return 0;
 }
+static int clear_scanout(LintelDeviceControl *c) {
+    if(!c->scanout_valid) return 0;
+    if(!c->host.present_blob) return -ENOTSUP;
+    int e=c->host.present_blob(c->host.opaque,&c->scanout,NULL,0);
+    if(e) {c->blocked=1;return e;}
+    c->scanout_valid=0;
+    memset(&c->scanout,0,sizeof c->scanout);
+    return 0;
+}
+static int copy_scanout(void *opaque,const void *pixels,uint64_t size) {
+    LintelDeviceControl *c=opaque;
+    if(!c->host.present_blob) return -ENOTSUP;
+    return c->host.present_blob(c->host.opaque,&c->scanout,pixels,size);
+}
+static int validate_rect(uint32_t x,uint32_t y,uint32_t w,uint32_t h,
+                         uint32_t limit_w,uint32_t limit_h) {
+    return w && h && x<=limit_w && y<=limit_h &&
+           w<=limit_w-x && h<=limit_h-y;
+}
+static int set_scanout_blob(LintelDeviceControl *c,const uint8_t *q,size_t len,
+                            uint32_t flags,uint32_t ctx_id) {
+    if(len!=96 || flags || ctx_id || r32(q+40)!=0 || r32(q+60))
+        return -EINVAL;
+    DeviceResource *r=resource(c,r32(q+44));
+    if(!r || r->mem!=NB_MEM_HOST3D || !(r->flags&NB_SHAREABLE))
+        return -ENOENT;
+    LintelGpuScanout s={0};
+    s.resource_id=r->id;
+    s.x=r32(q+24);s.y=r32(q+28);
+    s.rect_width=r32(q+32);s.rect_height=r32(q+36);
+    s.scanout_id=r32(q+40);
+    s.width=r32(q+48);s.height=r32(q+52);s.format=r32(q+56);
+    for(unsigned i=0;i<4;i++) {
+        s.strides[i]=r32(q+64+4*i);
+        s.offsets[i]=r32(q+80+4*i);
+    }
+    /* The iOS display path currently handles only linear BGRA8/BGRX8.
+     * Reject formats/layouts that would require conversion or tiling. */
+    if(s.width<16 || s.height<16 || s.width>8192 || s.height>8192 ||
+       (s.format!=1 && s.format!=2) ||
+       s.x || s.y || s.rect_width!=s.width || s.rect_height!=s.height ||
+       s.strides[0]<(uint64_t)s.width*4 || s.strides[0]>65536 ||
+       s.strides[1] || s.strides[2] || s.strides[3] ||
+       s.offsets[1] || s.offsets[2] || s.offsets[3])
+        return -EINVAL;
+    uint64_t last=s.offsets[0]+(uint64_t)(s.height-1)*s.strides[0];
+    if(last<s.offsets[0] || last>UINT64_MAX-(uint64_t)s.width*4 ||
+       last+(uint64_t)s.width*4>r->size) return -EINVAL;
+    if(c->scanout_valid && c->scanout.resource_id!=s.resource_id) {
+        int e=clear_scanout(c);if(e) return e;
+    }
+    c->scanout=s;c->scanout_valid=1;
+    return 0;
+}
+static int flush_scanout(LintelDeviceControl *c,const uint8_t *q,size_t len,
+                         uint32_t flags,uint32_t ctx_id) {
+    if(len!=48 || flags || ctx_id || r32(q+44)) return -EINVAL;
+    if(!c->scanout_valid || r32(q+40)!=c->scanout.resource_id)
+        return -ENOENT;
+    DeviceResource *resource_entry=resource(c,c->scanout.resource_id);
+    if(!resource_entry || resource_entry->mem!=NB_MEM_HOST3D ||
+       !(resource_entry->flags&NB_SHAREABLE)) return -ENOENT;
+    uint32_t x=r32(q+24),y=r32(q+28),w=r32(q+32),h=r32(q+36);
+    if(!validate_rect(x,y,w,h,c->scanout.width,c->scanout.height))
+        return -EINVAL;
+    int e=quiesce(c);if(e) return e;
+    int cleanup_failed=0;
+    e=nb_visit_shareable(c->store,resource_entry->token,
+                         copy_scanout,c,&cleanup_failed);
+    if(cleanup_failed) c->blocked=1;
+    if(!c->blocked) {
+        int re=resume(c);
+        if(!e) e=re;
+    }
+    return e;
+}
 static int destroy_context(LintelDeviceControl *c,DeviceContext *ctx) {
+    for(unsigned i=0;i<NB_MAX_RESOURCES;i++)
+        if(c->resources[i].id && c->resources[i].creator==ctx->id &&
+           c->scanout_valid && c->resources[i].id==c->scanout.resource_id) {
+            int e=clear_scanout(c);if(e) return e;
+        }
     int e=nb_context_destroy(c->store,ctx->token);
     if(e) {c->blocked=1;return e;}
     /* Native context has been destroyed exactly once by the store, after blob
@@ -130,7 +213,7 @@ size_t lintel_device_execute(LintelDeviceControl *c,uint64_t ticket,const uint8_
         }
         NbToken token;
         e=nb_create(c->store,rid,ct->token,r32(q+28),r32(q+32),r64(q+40),r64(q+48),spans,count,&token);
-        if(!e) *slot=(DeviceResource){.id=rid,.creator=id,.flags=r32(q+32),.token=token,.size=r64(q+48)};
+        if(!e) *slot=(DeviceResource){.id=rid,.creator=id,.mem=r32(q+28),.flags=r32(q+32),.token=token,.size=r64(q+48)};
         break;
     }
     case 0x202: case 0x203: case 0x102: case 0x208: case 0x209: {
@@ -153,12 +236,23 @@ size_t lintel_device_execute(LintelDeviceControl *c,uint64_t ticket,const uint8_
             e=quiesce(c);if(e) break;
             if(op==0x203) e=nb_detach(c->store,ct->token,r->token);
             else if(op==0x209) e=nb_unmap(c->store,r->token);
-            else {e=nb_unref(c->store,r->token);if(!e) memset(r,0,sizeof *r);}
+            else {
+                if(c->scanout_valid && c->scanout.resource_id==r->id)
+                    e=clear_scanout(c);
+                if(!e) e=nb_unref(c->store,r->token);
+                if(!e) memset(r,0,sizeof *r);
+            }
             if(e) c->blocked=1;
             if(!e) e=resume(c);
         }
         break;
     }
+    case 0x10d:
+        e=set_scanout_blob(c,q,len,flags,id);
+        break;
+    case 0x104:
+        e=flush_scanout(c,q,len,flags,id);
+        break;
     default:return 24; /* Exclusive blob-only namespace; never delegate 2D. */
     }
     reply(a,q,e?0x1200:0x1100);return 24;
@@ -174,6 +268,7 @@ int lintel_device_reset(LintelDeviceControl *c) {
     if(!c) return -EINVAL;
     c->blocked=1;
     int e=quiesce(c);if(e) return e;
+    e=clear_scanout(c);if(e) return e;
     for(unsigned i=0;i<NB_MAX_CONTEXTS;i++) if(c->contexts[i].id) {
         e=destroy_context(c,c->contexts+i);if(e) return e;
     }

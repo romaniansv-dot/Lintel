@@ -75,7 +75,11 @@ frontend reset discards the held tickets before
 the transport clears queue state. Bind with `lintel_vgpu_bind_device_for_bringup`,
 not `lintel_vgpu_bind_neptune_for_bringup`; they are mutually exclusive. This
 binding is still blob-only, uses the host-supplied quiescence callback, rejects
-2D commands and has no scanout, capability advertisement or production device.
+2D commands, and accepts only validated one-plane BGRA8/BGRX8 blob scanout.
+It has no 3D capability advertisement or production device. The synchronous
+frame callback can be wired to `lintel_fb_present_blob`; that helper copies
+into the existing Metal framebuffer under a lifetime lock, but production
+board startup does not yet bind it.
 The frontend and all providers must survive failures, and after stopping PCI,
 polling and callbacks, a successful guest reset and explicit unbind are required
 before controller close and frontend destruction. Queue native fence callbacks
@@ -98,6 +102,8 @@ Bytewise little-endian decoding, no packet structure casts. Linux UAPI
 | RESOURCE_CREATE_BLOB | 0x10c | 56 + 16 * nr_entries |
 | RESOURCE_MAP_BLOB | 0x208 | 40 (offset at 32) |
 | RESOURCE_UNMAP_BLOB | 0x209 | 32 |
+| SET_SCANOUT_BLOB | 0x10d | 96 |
+| RESOURCE_FLUSH | 0x104 | 48 |
 | CTX_ATTACH_RESOURCE / CTX_DETACH_RESOURCE | 0x202 / 0x203 | 32 |
 | RESOURCE_UNREF | 0x102 | 32 |
 | CTX_CREATE / CTX_DESTROY | 0x200 / 0x201 | 96 / 24 |
@@ -105,6 +111,13 @@ Bytewise little-endian decoding, no packet structure casts. Linux UAPI
 | SUBMIT_3D | 0x207 | 32 + size |
 
 MAP_INFO response is 32 bytes, type 0x1106, cache info at 24 and zero padding.
+`SET_SCANOUT_BLOB` follows Linux UAPI offsets and accepts only scanout zero,
+full-frame origin, one-plane BGRA8/BGRX8, and a shareable HOST3D resource with
+checked stride/offset bounds. `RESOURCE_FLUSH` validates its rectangle,
+suspends every context before draining any, maps the shared blob only for the
+synchronous copy callback, then resumes contexts. A copy callback failure is
+reported; a failed renderer unmap blocks the device and retains ownership for
+reset retry. This path does not advertise features or prove a physical draw.
 Map/unmap/unref require context zero; blob create and attach/detach require a
 live context. CTX_CREATE accepts only capset 7, not guessed extended flags.
 Header/payload padding, flags and ring-info combinations are checked; ring info

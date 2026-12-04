@@ -13,6 +13,10 @@ static uint8_t *ram,*mapping;
 static uint8_t live[64],quiet[64],stopped[64];
 static int fail_stop,fail_quiet,fail_resume,fail_unmap,fail_create,fail_context,fail_fence,short_map;
 static unsigned resumes;
+static unsigned presents,blanks;
+static LintelGpuScanout presented_scanout;
+static uint8_t presented_first[8];
+static int fail_present;
 static uint64_t cookie;
 static const struct iovec *retained;
 static void caps(uint32_t id,uint32_t *v,uint32_t *s) {CHECK(id==7);*v=1;*s=8;}
@@ -45,6 +49,17 @@ static int resume(void *p,uint32_t id) {
     return 0;
 }
 static void all_quiet(void) {for(unsigned i=0;i<64;i++) CHECK(!live[i] || quiet[i]);}
+static int present_blob(void *p,const LintelGpuScanout *s,const uint8_t *pixels,uint64_t size) {
+    CHECK(p==ram && s);
+    all_quiet();
+    for(unsigned i=0;i<64;i++) CHECK(!live[i] || stopped[i]);
+    if(!pixels) {CHECK(size==0);blanks++;return fail_present?-88:0;}
+    CHECK(size>=((uint64_t)(s->height-1)*s->strides[0]+(uint64_t)s->width*4+s->offsets[0]));
+    presented_scanout=*s;
+    memcpy(presented_first,pixels+s->offsets[0],sizeof presented_first);
+    presents++;
+    return fail_present?-88:0;
+}
 static int create(const NbCreateArgs *a) {
     CHECK(a->ctx_id==17 && live[17] && a->size==4096 && a->blob_id==0x1122334455667788ULL);
     if(fail_create) return 22;
@@ -105,6 +120,19 @@ static void make_blob(uint32_t id,int guest) {
     if(guest) {w64(q+56,0);w32(q+64,2048);w64(q+72,2048);w32(q+80,2048);}
 }
 static void make_submit(void) {packet(0x207,17);w32(q+4,3);q[20]=2;w64(q+8,987);w32(q+24,4);w32(q+32,0x42);}
+static void make_share_blob(uint32_t id) {
+    packet(0x10c,17);w32(q+24,id);w32(q+28,NB_MEM_HOST3D);
+    w32(q+32,NB_SHAREABLE);w32(q+36,0);
+    w64(q+40,0x1122334455667788ULL);w64(q+48,4096);
+}
+static void make_set_scanout(uint32_t id) {
+    packet(0x10d,0);w32(q+32,16);w32(q+36,16);
+    w32(q+40,0);w32(q+44,id);
+    w32(q+48,16);w32(q+52,16);w32(q+56,2);w32(q+64,64);
+}
+static void make_flush(uint32_t id) {
+    packet(0x104,0);w32(q+32,16);w32(q+36,16);w32(q+40,id);
+}
 int main(void) {
     ram=aligned_alloc(4096,4096);mapping=aligned_alloc(4096,4096);CHECK(ram && mapping);
     LintelBlobWindow window={0};NbMemory memory={0};LintelDeviceControl *c=NULL;
@@ -112,7 +140,9 @@ int main(void) {
     CHECK(!lintel_blob_window_memory(&window,&aperture,ram,pin,unpin,&memory));
     LintelNeptuneApi bridge={caps,fill,ctx_create,ctx_destroy,submit,fence,poll};
     NbApi blobs={create,unref,attach,detach,map,unmap,info,ctx_create,ctx_destroy};
-    LintelDeviceHost host={ram,suspend,drain,resume},missing={0},missing_resume={ram,suspend,drain,NULL};
+    LintelDeviceHost host={.opaque=ram,.suspend_context=suspend,.drain_context=drain,
+        .resume_context=resume,.present_blob=present_blob},missing={0},
+        missing_resume={.opaque=ram,.suspend_context=suspend,.drain_context=drain};
     CHECK(lintel_device_open(&c,&bridge,&blobs,&memory,&missing_resume)==-EINVAL && !c);
     CHECK(lintel_device_open(&c,&bridge,&blobs,&memory,&missing)==-EINVAL && !c);
 #ifdef LINTEL_TEST_VIRGL
@@ -209,6 +239,30 @@ int main(void) {
     packet(0x208,0);w32(q+24,3);fail_resume=18;
     result(c,40,0x1200);CHECK(lintel_device_is_blocked(c) && !quiet[17] && !quiet[18]);
     fail_resume=0;CHECK(!lintel_device_reset(c) && !live[17] && !live[18]);
+    CHECK(!lintel_device_close(&c) && !c);
+    CHECK(!lintel_device_open(&c,&bridge,&blobs,&memory,&host));
+    make_context();result(c,96,0x1100);
+    make_share_blob(9);result(c,56,0x1100);
+    make_set_scanout(9);result(c,96,0x1100);
+    make_set_scanout(9);w32(q+56,28);result(c,96,0x1200); /* unsupported format */
+    make_set_scanout(9);w32(q+64,32);result(c,96,0x1200); /* short row */
+    make_set_scanout(9);w32(q+80,UINT32_MAX);result(c,96,0x1200); /* out of range */
+    make_set_scanout(9);w32(q+80,0);
+    for(unsigned i=0;i<16*16*4;i++) mapping[i]=(uint8_t)i;
+    make_flush(9);result(c,48,0x1100);
+    CHECK(presents==1 && presented_scanout.resource_id==9 &&
+          presented_scanout.format==2 && presented_scanout.strides[0]==64);
+    CHECK(presented_first[0]==0 && presented_first[1]==1 &&
+          presented_first[2]==2 && presented_first[3]==3);
+    unsigned resumes_before=resumes;
+    fail_present=1;make_flush(9);result(c,48,0x1200);
+    CHECK(!lintel_device_is_blocked(c) && !stopped[17] && resumes==resumes_before+1);
+    fail_present=0;
+    make_flush(8);result(c,48,0x1200);CHECK(presents==2);
+    fail_unmap=1;make_flush(9);result(c,48,0x1200);
+    CHECK(lintel_device_is_blocked(c) && stopped[17]);
+    fail_unmap=0;CHECK(!lintel_device_reset(c) && !live[17]);
+    CHECK(blanks==1); /* reset blanked scanout before releasing its blob */
     CHECK(!lintel_device_close(&c) && !c);
     free(ram);free(mapping);
     printf("PASS: %u unified device checks (real store/bridge/decoder/window, mock backend)\n",checks);

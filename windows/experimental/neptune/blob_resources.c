@@ -4,9 +4,10 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 typedef struct { uint32_t id; NbToken token; } Context;
 typedef struct {
-    uint32_t id, flags, count;
+    uint32_t id, mem, flags, count;
     NbToken token, creator;
     uint64_t size, offset;
     uint32_t attached; /* bounded context-slot bitset */
@@ -85,7 +86,7 @@ int nb_create(NbStore *s,uint32_t id,NbToken context,uint32_t mem,
         sum+=n;
     }
     if(count && sum!=size) return -EINVAL;
-    Resource r={.id=id,.flags=flags,.count=count,.creator=context,.size=size};
+    Resource r={.id=id,.mem=mem,.flags=flags,.count=count,.creator=context,.size=size};
     if(count) {
         r.iovs=calloc(count,sizeof *r.iovs); r.leases=calloc(count,sizeof *r.leases);
         if(!r.iovs || !r.leases) { release(s,&r); return -ENOMEM; }
@@ -130,6 +131,33 @@ int nb_unmap(NbStore *s,NbToken rt) {
     }
     int e=s->api.unmap(r->id); if(e) return e;
     r->renderer_mapped=0; r->offset=0; return 0;
+}
+int nb_visit_shareable(NbStore *s,NbToken rt,
+                       int (*visit)(void *,const void *,uint64_t),
+                       void *opaque,int *cleanup_failed) {
+    if(cleanup_failed) *cleanup_failed=0;
+    Resource *r=res(s,rt);
+    if(!r || !visit) return -EINVAL;
+    if(r->mem!=NB_MEM_HOST3D || !(r->flags&NB_SHAREABLE)) return -EPERM;
+    if(r->renderer_mapped) return -EBUSY;
+    void *p=NULL;
+    uint64_t length=0;
+    int e=s->api.map(r->id,&p,&length);
+    if(e) return e;
+    if(!p || p==MAP_FAILED || length<r->size ||
+       r->size>UINTPTR_MAX-(uintptr_t)p) e=-EFAULT;
+    else e=visit(opaque,p,r->size);
+    int unmap_error=s->api.unmap(r->id);
+    if(unmap_error) {
+        /* Preserve ownership so nb_unmap/reset can retry. There is no
+         * guest-aperture mapping for this temporary presentation map. */
+        r->renderer_mapped=1;
+        r->aperture_mapped=0;
+        r->offset=0;
+        if(cleanup_failed) *cleanup_failed=1;
+        return unmap_error;
+    }
+    return e;
 }
 int nb_map(NbStore *s,NbToken rt,uint64_t offset,uint32_t *out) {
     Resource *r=res(s,rt); if(!r || !out) return -EINVAL;

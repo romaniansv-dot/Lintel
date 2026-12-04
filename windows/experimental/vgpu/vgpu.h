@@ -29,16 +29,17 @@ LintelVGpu *lintel_vgpu_create(HvMachine *machine, HvPcie *bus,
  * as an accelerated adapter. The renderer must outlive this device and its
  * callback forwarding must share the serialized VM device event loop. */
 int lintel_vgpu_bind_neptune_for_bringup(LintelVGpu *,LintelNeptune *);
-/* Experimental exclusive blob-only controller binding. No 2D/scanout or 3D
- * feature advertisement. Controller must be fresh, empty, exclusively owned,
- * and all renderer callbacks must be forwarded on the serialized owner loop;
- * do not call the controller directly while attached. It and its providers must
- * outlive the GPU. The host MUST supply real CPU/GPU quiescence; mocks are only
- * for tests. Bind before device startup. Never mix with the legacy 3D binding. */
+/* Experimental exclusive blob-only controller binding. No 2D sharing or 3D
+ * feature advertisement; the controller can receive validated blob scanout
+ * commands, but requires a real host presentation/quiescence provider.
+ * Controller must be fresh, empty, exclusively owned, and all renderer
+ * callbacks must be forwarded on the serialized owner loop; do not call the
+ * controller directly while attached. Bind before startup. Never mix with the
+ * legacy 3D binding. */
 int lintel_vgpu_bind_device_for_bringup(LintelVGpu *,LintelDeviceControl *);
 /* Attach the SAME empty aperture used by the bound controller's blob window,
- * before guest enumeration. Experimental only: no production feature bits or
- * scanout. Owner must keep the window/aperture alive through unbind/destroy.
+ * before guest enumeration. Experimental only: no production feature bits.
+ * Owner must keep the window/aperture alive through unbind/destroy.
  * This exposes an atomic host-visible BAR but does not make 3D operational. */
 int lintel_vgpu_attach_aperture_for_bringup(LintelVGpu *,LintelGpuAperture *);
 /* Call on the owner loop, NOT inline/reentrantly from a renderer callback;

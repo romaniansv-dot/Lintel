@@ -208,7 +208,8 @@ static LintelDeviceControl *setup_device(void) {
     NbApi blobs={blob_create,blob_unref,blob_attach,blob_detach,blob_map,blob_unmap,
                  blob_info,npt_create,device_destroy};
     NbMemory memory={NULL,device_pin,device_unpin,device_install,device_remove,4096,4096};
-    LintelDeviceHost host={NULL,device_quiet,device_drain,device_resume};LintelDeviceControl *device=NULL;
+    LintelDeviceHost host={.opaque=NULL,.suspend_context=device_quiet,
+        .drain_context=device_drain,.resume_context=device_resume};LintelDeviceControl *device=NULL;
     assert(!lintel_device_open(&device,&bridge,&blobs,&memory,&host));
     assert(!lintel_vgpu_bind_device_for_bringup(gpu,device));
     memset(&test_aperture,0,sizeof test_aperture);
@@ -435,7 +436,8 @@ int main(void) {
     LintelGpuAperture native_aperture={0};LintelBlobWindow window={0};NbMemory native_memory={0};
     assert(!lintel_aperture_init(&native_aperture,4096));
     assert(!lintel_blob_window_memory(&window,&native_aperture,NULL,device_pin,device_unpin,&native_memory));
-    LintelDeviceHost native_host={NULL,device_quiet,device_drain,device_resume};LintelVirglRuntime *runtime=NULL,*second=NULL;
+    LintelDeviceHost native_host={.opaque=NULL,.suspend_context=device_quiet,
+        .drain_context=device_drain,.resume_context=device_resume};LintelVirglRuntime *runtime=NULL,*second=NULL;
     const char *good=getenv("LINTEL_TEST_DXMT_GOOD"),*bad=getenv("LINTEL_TEST_DXMT_BAD");assert(good && bad);
     assert(!setenv("NPT_BACKEND","wrong",1) && !setenv("NPT_D3D11_LIBRARY_PATH",good,1) && !setenv("NPT_DXGI_LIBRARY_PATH",good,1) && !setenv("NPT_D3D12_LIBRARY_PATH",good,1));
     assert(lintel_virgl_runtime_open(&runtime,gpu,&window,&native_memory,&native_aperture,&native_host,NULL,NULL)==-EINVAL && !runtime);

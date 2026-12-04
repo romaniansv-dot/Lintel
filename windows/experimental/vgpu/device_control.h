@@ -5,6 +5,12 @@
 #include "../neptune/blob_resources.h"
 typedef struct LintelDeviceControl LintelDeviceControl;
 typedef struct {
+    uint32_t scanout_id, resource_id;
+    uint32_t x, y, rect_width, rect_height;
+    uint32_t width, height, format;
+    uint32_t strides[4], offsets[4];
+} LintelGpuScanout;
+typedef struct {
     void *opaque;
     /* Mandatory, synchronous, non-reentrant owner-loop callbacks. Suspend
      * prevents new CPU submissions and autonomous worker submissions for this
@@ -21,6 +27,12 @@ typedef struct {
      * If this fails, the context may have partially resumed: the controller
      * blocks new commands and must quiesce all contexts again before cleanup. */
     int (*resume_context)(void *,uint32_t);
+    /* Receives a fully validated, synchronously mapped linear BGRA/BGRX
+     * snapshot after every renderer context is suspended and GPU-drained.
+     * Copy the bytes before returning; do not retain pixels or re-enter. A
+     * NULL pixels pointer with size 0 blanks the active scanout. */
+    int (*present_blob)(void *, const LintelGpuScanout *,
+                        const uint8_t *pixels, uint64_t size);
 } LintelDeviceHost;
 /* Owns an exclusive renderer context AND resource namespace. Blob-only: rejects
  * 2D creation and unsupported commands. NEVER combine with gpu2d/other clients

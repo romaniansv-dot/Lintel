@@ -22,14 +22,19 @@ Binding requires a ready, exclusively owned Neptune bridge with no live contexts
 
 An additional `lintel_vgpu_bind_device_for_bringup` connects the unified blob
 controller to the same queues, exclusively: it accepts unfenced display-mode
-discovery, but rejects 2D resources/cursor use rather than sharing resource IDs
-unsafely. This does not implement blob scanout. A failure-aware transport reset preserves queue
+discovery, validates one-plane BGRA8/BGRX8 `SET_SCANOUT_BLOB`, and copies a
+flushed shareable host texture into a synchronous host callback. A framebuffer
+adapter copies that snapshot into a lifetime-locked buffer consumed by the
+existing Metal layer presenter. It rejects 2D resources/cursor use rather than
+sharing resource IDs unsafely. A failure-aware transport reset preserves queue
 and resource ownership when host quiescence or resumption fails and allows retry. Native fence
 callbacks must be queued to the serialized owner loop. A successful guest reset,
 stopped callbacks/PCI access and explicit unbind are mandatory before controller
 close or frontend destruction. It is still an experimental test path, not a
-working guest display or acceleration switch; no real quiescence provider is
-implemented by the binding. See `DEVICE_CONTROL.md` for the host contract.
+production guest display or acceleration switch; no real quiescence provider
+is implemented by the binding. The host callback must provide genuine CPU/GPU
+quiescence and copy pixels synchronously. See `DEVICE_CONTROL.md` for the host
+contract.
 
 **This bring-up binding intentionally does not change feature bits or advertised capset count.** It exists for protocol development and the integration harness, not as a Windows-driver enable switch. Normal creation exposes only `VIRTIO_F_VERSION_1`, one scanout, zero capsets, and no VIRGL/CONTEXT_INIT/RESOURCE_BLOB feature. Standard drivers will not select a 3D path. Unsupported blob/resource commands return errors rather than pretending to succeed.
 
@@ -43,7 +48,7 @@ This path requires caller-supplied genuine context suspension, GPU drain and res
 
 ## Output and lifecycle contract
 
-Frame/cursor callbacks receive pointers valid **only until the callback returns**. They must copy/consume the pixels synchronously, must not retain resource pointers, and must not re-enter the device. A NULL pointer means blank/hide. Connecting these callbacks to a lifetime-safe Metal scanout is still required. Existing RAMFB presentation is not silently repurposed or replaced.
+Frame/cursor callbacks receive pointers valid **only until the callback returns**. They must copy/consume the pixels synchronously, must not retain resource pointers, and must not re-enter the device. The blob path suspends and drains all contexts before temporary renderer mapping; the framebuffer adapter copies BGRA/BGRX snapshots into storage protected against concurrent Metal upload/replacement. A NULL pointer blanks GPU scanout and falls back to RAMFB. This adapter is not wired into production board startup.
 
 Before destroying the GPU, stop polling and guest PCI callbacks and detach its PCI slot. Do not close/reinitialize an attached renderer while the frontend still owns pending commands; reset the frontend first. Neither board registration nor a renderer startup thread is added by this patch.
 
@@ -61,20 +66,19 @@ Current local results:
 
 - 58 transport integration cases: scatter/gather, transfer/scanout/cursor, response safety, aggregate memory budget, ring wraparound, bounded drain, malformed rings, reset cleanup, actual queued Neptune submissions, deferred replies, retained-descriptor ownership, inline retirement, stale callbacks, outstanding-head reuse, and queue remap rejection.
 - 25 Neptune packet/deferred-response cases: capsets, context validation, command lengths/flags, ticket uniqueness, backpressure, cancellation, poisoned contexts, stale callbacks, and accepted-but-unfenced failure handling.
+- 3349/3350 unified controller contract checks plus framebuffer adapter tests for BGRA/BGRX copies, alpha normalization, bounds and blanking.
 - Existing 2D resource and control regression executables.
 
 GitHub Actions additionally runs UBSan and compiles the new sources for ARM64 iPhone against the **real** engine headers and Apple SDK. Passing CI is not proof of end-to-end guest graphics.
 
 ## Still required for real Windows 3D
 
-1. Neptune blob/resource creation, attachment, import/export and coherent lifetime tracking.
-2. Guest-visible host-memory aperture mapping/unmapping and resource/texture sharing.
-3. Matching Windows ARM64 graphics drivers and proper driver/feature negotiation.
-4. A supported in-process iOS renderer/Metal integration; the inspected upstream macOS proxy/helper-process setup is not a drop-in iOS backend.
-5. Production board/device registration, scheduling and failure recovery after all prerequisites are implemented.
-6. Signed device build, Windows guest draw/readback and physical host GPU validation.
+1. Implement real virgl worker/ring suspension and a DXMT GPU-drain provider; the callbacks remain contracts only.
+2. Prove the exported DXMT shared texture's CPU mapping is linear and coherent for the WDDM-provided format, stride and offset on iOS.
+3. Complete feature negotiation, production board/runtime registration, renderer callback lifetime and device-loss reporting.
+4. Install the matching Windows ARM64 graphics driver, then run guest draw/readback and capture on physical iPhone hardware.
 
-Do not merge this as a completed GPU feature or label the app “Windows 3D accelerated.”
+Do not merge this as a completed GPU feature or label the app “Windows 3D accelerated.” The new code handles blob-scanout transport and the frame-copy edge, but without genuine quiescence and production activation it does not prove rendered output.
 
 ## Shared-memory aperture primitive
 

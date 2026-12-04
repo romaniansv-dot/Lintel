@@ -58,6 +58,11 @@ $cc -std=c11 -Wall -Wextra -Werror -pedantic ${CFLAGS:-} -DLINTEL_TEST_VIRGL \
   windows/experimental/vgpu/blob_window.c windows/experimental/vgpu/tests/test_device_control.c \
   -o "$build/device-virgl-control"
 "$build/device-virgl-control"
+$cc -std=c11 -Wall -Wextra -Werror -pthread ${CFLAGS:-} \
+  -Iwindows/experimental/vgpu/tests/include -Iwindows/experimental/vgpu -Iwindows/devices -Iwindows/core -Iwindows/host \
+  windows/devices/fb_display.c windows/experimental/vgpu/fb_present.c \
+  windows/experimental/vgpu/tests/test_fb_present.c -o "$build/fb-present"
+"$build/fb-present"
 # Linux UAPI layout assertions are independent of the bytewise portable decoder.
 if [ "$(uname -s)" = Linux ]; then
   $cc -std=c11 -Wall -Wextra -Werror -pthread ${CFLAGS:-} \

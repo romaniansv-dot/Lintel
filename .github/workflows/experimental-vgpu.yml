@@ -72,6 +72,7 @@ jobs:
             windows/core/memop.c
             windows/devices/pcie.c
             windows/devices/virtio.c
+            windows/devices/fb_display.c
             windows/experimental/gpu2d/gpu2d.c
             windows/experimental/gpu2d/control.c
             windows/experimental/neptune/neptune_bridge.c
@@ -83,6 +84,7 @@ jobs:
             windows/experimental/vgpu/virgl_runtime.c
             windows/experimental/vgpu/aperture.c
             windows/experimental/vgpu/blob_window.c
+            windows/experimental/vgpu/fb_present.c
             windows/experimental/neptune/blob_resources.c
             windows/experimental/neptune/blob_virgl.c
           )
