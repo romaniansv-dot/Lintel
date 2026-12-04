@@ -13,6 +13,7 @@
 static LintelGpuAperture aperture;
 static uint32_t *memory;
 static uint32_t fault;
+static int legacy_mmio;
 int hv_tlb_tmajor;
 uint32_t hv_mmu_access(HvCpu *c,uint64_t va,HvAccess a,int el,uint64_t *pa) {(void)c;(void)a;(void)el;*pa=va;return 0;}
 HvRam *hv_ram_lookup(HvMachine *m,uint64_t p) {(void)m;(void)p;return NULL;}
@@ -21,7 +22,8 @@ void hv_invalidate_code(HvMachine *m,uint64_t p) {(void)m;(void)p;}
 void hv_raise_abort(HvCpu *c,int i,uint64_t va,uint32_t f,int w,int s,uint64_t pc) {(void)c;(void)i;(void)va;(void)w;(void)s;(void)pc;fault=f;}
 void hv_raise_undef(HvCpu *c,uint64_t pc) {(void)c;(void)pc;fault=999;}
 int hv_phys_compare_exchange(HvMachine *m,uint64_t pa,unsigned n,uint64_t *e,uint64_t d) {
-    (void)m;int r=lintel_aperture_compare_exchange(&aperture,pa,n,e,d);return r<0?-1:1;
+    (void)m;if(legacy_mmio) return 0;
+    int r=lintel_aperture_compare_exchange(&aperture,pa,n,e,d);return r<0?-1:1;
 }
 int hv_phys_read(HvMachine *m,uint64_t pa,void *p,unsigned n) {
     (void)m;uint64_t v=lintel_aperture_read(&aperture,pa,n);memcpy(p,&v,n);return 0;
@@ -46,6 +48,30 @@ int main(void) {
     __atomic_store_n(memory,15,__ATOMIC_SEQ_CST);c->x[4]=19;
     assert(!hv_mem_emulate(c,stxr,0) && c->x[3]==1 && *memory==15);
     assert(!hv_mem_emulate(c,ldxr,0));assert(!hv_mem_emulate(c,stxr,0) && c->x[3]==0 && *memory==19);
+    /* 32-bit register pair CASP and exclusive pairs operate as one 64-bit
+     * compare/exchange. Unsupported 128-bit device operations fail closed. */
+    const uint32_t casp32=0x08227c04,casp64=0x48227c04;
+    const uint32_t ldxp32=0x887f0c02,stxp32=0x88240c02;
+    const uint32_t ldxp64=0xc87f0c02,stxp64=0xc8240c02;
+    kind(casp32,HV_MEM_CASP);kind(casp64,HV_MEM_CASP);
+    kind(ldxp32,HV_MEM_EXCL);kind(stxp32,HV_MEM_EXCL);
+    kind(ldxp64,HV_MEM_EXCL);kind(stxp64,HV_MEM_EXCL);
+    lintel_aperture_write(&aperture,0,((uint64_t)20<<32)|10,8);
+    c->x[2]=10;c->x[3]=20;c->x[4]=30;c->x[5]=40;
+    assert(!hv_mem_emulate(c,casp32,0) && c->x[2]==10 && c->x[3]==20 &&
+           lintel_aperture_read(&aperture,0,8)==(((uint64_t)40<<32)|30));
+    assert(!hv_mem_emulate(c,ldxp32,0) && c->x[2]==30 && c->x[3]==40);
+    c->x[2]=50;c->x[3]=60;
+    assert(!hv_mem_emulate(c,stxp32,0) && c->x[4]==0 &&
+           lintel_aperture_read(&aperture,0,8)==(((uint64_t)60<<32)|50));
+    fault=0;assert(hv_mem_emulate(c,casp64,0)==1 && fault==HV_FSC_EXTERNAL);
+    fault=0;assert(!hv_mem_emulate(c,ldxp64,0));
+    assert(hv_mem_emulate(c,stxp64,0)==1 && fault==HV_FSC_EXTERNAL);
+    /* The callback is optional: other existing MMIO keeps its old behavior. */
+    legacy_mmio=1;*memory=7;c->x[1]=7;c->x[2]=11;
+    assert(!hv_mem_emulate(c,cas,0) && c->x[1]==7 && *memory==11);
+    c->x[1]=3;assert(!hv_mem_emulate(c,ldadd,0) && c->x[2]==11 && *memory==14);
+    legacy_mmio=0;
     __atomic_store_n(memory,0,__ATOMIC_SEQ_CST);c->x[1]=1;pthread_t t;assert(!pthread_create(&t,NULL,renderer,NULL));
     for(int i=0;i<100000;i++) assert(!hv_mem_emulate(c,ldadd,0));
     assert(!pthread_join(t,NULL) && __atomic_load_n(memory,__ATOMIC_SEQ_CST)==200000);

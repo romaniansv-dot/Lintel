@@ -32,7 +32,9 @@ typedef struct HvMmio {
     const char *name;
     int self_locked;     /* the device takes its own lock (the GIC): no device lock around it */
     /* Optional atomic compare/exchange: 1 handled, 0 unsupported (legacy
-       MMIO behavior), -1 fault. On 1, expected receives the observed word. */
+       MMIO behavior), -1 fault. On 1, expected receives the observed word.
+       Only 1/2/4/8-byte compare-exchanges are representable: a device which
+       owns an unsupported width must return -1 without touching memory. */
     int (*compare_exchange)(void *opaque, uint64_t off, unsigned size, uint64_t *expected, uint64_t desired);
 } HvMmio;
 

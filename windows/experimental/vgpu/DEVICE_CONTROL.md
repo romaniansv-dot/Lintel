@@ -1,7 +1,9 @@
 # Unified experimental Neptune device controller
 
-Prerequisite only; no production registration, PCI BAR, advertised feature bits,
-Windows driver, hardware draw or performance claim. `device_control.c` composes
+Prerequisite only; no production registration, advertised 3D feature bits,
+hardware draw or performance claim. An experimental, opt-in host-visible PCI
+BAR is available for bring-up; it is not registered on the production board.
+`device_control.c` composes
 actual `NbStore`, `LintelNeptune`, `LintelNptControl` and caller-provided memory
 callbacks. An opt-in experimental transport binding now connects this controller to the
 VirtIO queue frontend, without enabling production or advertising capabilities.
@@ -120,7 +122,7 @@ quiesce-before-unref ordering, borrowed vs owned native destruction and blocked
 submissions. Check counts include repeated backend-contract assertions; they
 are not 1131 distinct scenarios.
 
-Existing suites remain: 41 transport, 25 decoder, 22 aperture, 16 store/window
+Existing suites remain: 50 transport, 25 decoder, 25 aperture, 16 store/window
 cases, old accepted-only bridge tests, 21 fence lifecycle cases, 189 store checks
 (including stale/wrong-kind tokens). Linux UAPI compile-time size/offset/opcode
 assertions independently verify wire structures. Run with CFLAGS sanitizer flags
@@ -128,8 +130,8 @@ for the transport/controller suites; `SANITIZE=1 .../test_blob_resources.sh`
 runs store sanitizers. CI also compiles the new controller for ARM64 iPhone SDK
 on macos-26-intel; compile success is not runtime/hardware evidence.
 
-Remaining: actual backend CPU+GPU quiescence, host stable writable-RAM pinning,
-VM close and native callback lifetime wiring, shared 2D/blob
+Remaining: actual backend CPU+GPU quiescence, production wiring of the existing
+stable writable-RAM owner, VM close and native callback lifetime wiring, shared 2D/blob
 namespace if mixed rendering is needed, native GPU-visible resource integration,
 production board/BAR/feature negotiation, Windows ARM64 guest driver and an
 actual guest draw/capture on hardware. No iPhone hardware was available.
