@@ -48,7 +48,7 @@ static void discard_unbound(LintelVirglRuntime *r) {
 int lintel_virgl_runtime_open(LintelVirglRuntime **out,LintelVGpu *gpu,
     LintelBlobWindow *window,const NbMemory *memory,LintelGpuAperture *aperture,
     const LintelDeviceHost *host,void (*wake)(void *),void *wake_opaque) {
-    if(!out || *out || !gpu || !window || !memory || !aperture || !host || !host->quiesce_context ||
+    if(!out || *out || !gpu || !window || !memory || !aperture || !host || !host->quiesce_context || !host->resume_context ||
        window->aperture!=aperture || !lintel_blob_window_matches(window,memory))
         return -EINVAL;
     pthread_mutex_lock(&owner_mutex);

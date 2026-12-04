@@ -42,6 +42,13 @@ static int quiesce(LintelDeviceControl *c) {
     }
     return 0;
 }
+static int resume(LintelDeviceControl *c) {
+    for(unsigned i=0;i<NB_MAX_CONTEXTS;i++) if(c->contexts[i].id) {
+        int e=c->host.resume_context(c->host.opaque,c->contexts[i].id);
+        if(e) {c->blocked=1;return e;}
+    }
+    return 0;
+}
 static int destroy_context(LintelDeviceControl *c,DeviceContext *ctx) {
     int e=nb_context_destroy(c->store,ctx->token);
     if(e) {c->blocked=1;return e;}
@@ -54,7 +61,7 @@ static int destroy_context(LintelDeviceControl *c,DeviceContext *ctx) {
 }
 int lintel_device_open(LintelDeviceControl **out,const LintelNeptuneApi *bridge,
                        const NbApi *api,const NbMemory *memory,const LintelDeviceHost *host) {
-    if(!out || *out || !host || !host->quiesce_context) return -EINVAL;
+    if(!out || *out || !host || !host->quiesce_context || !host->resume_context) return -EINVAL;
     LintelDeviceControl *c=calloc(1,sizeof *c);if(!c) return -ENOMEM;
     int e=lintel_neptune_open(&c->bridge,bridge);
     if(e) {free(c);return e;}
@@ -101,6 +108,7 @@ size_t lintel_device_execute(LintelDeviceControl *c,uint64_t ticket,const uint8_
     case 0x201:
         if(len!=24 || !ct) return 24;
         e=quiesce(c);if(!e) e=destroy_context(c,ct);
+        if(!e) e=resume(c);
         break;
     case 0x10c: {
         if(len<56 || !ct) return 24;
@@ -134,6 +142,7 @@ size_t lintel_device_execute(LintelDeviceControl *c,uint64_t ticket,const uint8_
             e=quiesce(c);if(e) break; /* map rollback can unmap native memory */
             e=nb_map(c->store,r->token,offset,&info);
             if(e) c->blocked=1; /* Conservatively quarantine any failed rollback. */
+            if(!e) e=resume(c);
             if(!e) {reply(a,q,0x1106);w32(a+24,info);w32(a+28,0);return 32;}
         } else {
             e=quiesce(c);if(e) break;
@@ -141,6 +150,7 @@ size_t lintel_device_execute(LintelDeviceControl *c,uint64_t ticket,const uint8_
             else if(op==0x209) e=nb_unmap(c->store,r->token);
             else {e=nb_unref(c->store,r->token);if(!e) memset(r,0,sizeof *r);}
             if(e) c->blocked=1;
+            if(!e) e=resume(c);
         }
         break;
     }

@@ -8,16 +8,20 @@ typedef struct {
     void *opaque;
     /* Mandatory, synchronous, non-reentrant owner-loop callback. Success means
      * ALL host CPU and GPU work referencing this context or its shared blobs
-     * has stopped and cannot resume until the next explicit controller call.
+     * has stopped and cannot resume until resume_context is called.
      * Includes unfenced/failed submissions, native workers and DMA. Neither a
      * CPU-ring fence nor bridge completion alone satisfies this contract.
      * Failure changes no resource ownership. No fake implementation supplied. */
     int (*quiesce_context)(void *,uint32_t);
+    /* Mandatory: resume a quiesced live context after successful cleanup.
+     * If this fails, the context may have partially resumed: the controller
+     * blocks new commands and must quiesce all contexts again before cleanup. */
+    int (*resume_context)(void *,uint32_t);
 } LintelDeviceHost;
 /* Owns an exclusive renderer context AND resource namespace. Blob-only: rejects
  * 2D creation and unsupported commands. NEVER combine with gpu2d/other clients
  * on the same renderer namespace; future multiplexing needs a shared allocator
- * and aggregate budget. Not bindable to vgpu's void reset/production transport.
+ * and aggregate budget. Not connected to the production board.
  * All operations/callbacks serialized. Zero-initialize *out before open.
  * Renderer already initialized; API tables copied. No feature advertisement. */
 int lintel_device_open(LintelDeviceControl **out,const LintelNeptuneApi *,

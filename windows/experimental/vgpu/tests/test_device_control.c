@@ -11,7 +11,8 @@ static unsigned checks,creates,destroys,unrefs,pins,unpins,submits,maps,attaches
 static LintelGpuAperture aperture;
 static uint8_t *ram,*mapping;
 static uint8_t live[64],quiet[64];
-static int fail_quiet,fail_unmap,fail_create,fail_context,fail_fence,short_map;
+static int fail_quiet,fail_resume,fail_unmap,fail_create,fail_context,fail_fence,short_map;
+static unsigned resumes;
 static uint64_t cookie;
 static const struct iovec *retained;
 static void caps(uint32_t id,uint32_t *v,uint32_t *s) {CHECK(id==7);*v=1;*s=8;}
@@ -29,6 +30,12 @@ static int fence(uint32_t id,uint32_t flags,uint32_t ring,uint64_t value) {
 static void poll(uint32_t id) {CHECK(live[id]);}
 static int quiesce(void *p,uint32_t id) {
     CHECK(p==ram && live[id]);if(fail_quiet) return 33;quiet[id]=1;return 0;
+}
+static int resume(void *p,uint32_t id) {
+    CHECK(p==ram && live[id] && quiet[id]);resumes++;
+    quiet[id]=0; /* A failed resume may still have restarted work. */
+    if(fail_resume==(int)id) return 77;
+    return 0;
 }
 static void all_quiet(void) {for(unsigned i=0;i<64;i++) CHECK(!live[i] || quiet[i]);}
 static int create(const NbCreateArgs *a) {
@@ -98,7 +105,8 @@ int main(void) {
     CHECK(!lintel_blob_window_memory(&window,&aperture,ram,pin,unpin,&memory));
     LintelNeptuneApi bridge={caps,fill,ctx_create,ctx_destroy,submit,fence,poll};
     NbApi blobs={create,unref,attach,detach,map,unmap,info,ctx_create,ctx_destroy};
-    LintelDeviceHost host={ram,quiesce},missing={0};
+    LintelDeviceHost host={ram,quiesce,resume},missing={0},missing_resume={ram,quiesce,NULL};
+    CHECK(lintel_device_open(&c,&bridge,&blobs,&memory,&missing_resume)==-EINVAL && !c);
     CHECK(lintel_device_open(&c,&bridge,&blobs,&memory,&missing)==-EINVAL && !c);
 #ifdef LINTEL_TEST_VIRGL
     CHECK(lintel_device_open_virgl(&c,&memory,&missing)==-EINVAL && !c);
@@ -121,10 +129,10 @@ int main(void) {
     memset(q,0xcc,sizeof q);CHECK(retained && retained[0].iov_len==2048); /* metadata not request-backed */
     make_blob(3,0);result(c,56,0x1205);
     packet(0x202,17);w32(q+24,3);result(c,32,0x1100);CHECK(attaches==1);
-    packet(0x203,17);w32(q+24,3);result(c,32,0x1100);CHECK(detaches==1);
+    packet(0x203,17);w32(q+24,3);result(c,32,0x1100);CHECK(detaches==1 && resumes==1 && !quiet[17]);
     packet(0x208,0);w32(q+24,3);CHECK(lintel_device_execute(c,++ticket,q,40,a,31)==0 && maps==0);
     w64(q+32,UINT64_MAX);result(c,40,0x1205);CHECK(maps==0);
-    w64(q+32,0);CHECK(run(c,40)==32 && r32(a)==0x1106 && r32(a+24)==3 && r32(a+28)==0);
+    w64(q+32,0);CHECK(run(c,40)==32 && r32(a)==0x1106 && r32(a+24)==3 && r32(a+28)==0 && resumes==2 && !quiet[17]);
     lintel_aperture_write(&aperture,0,0x12345678,4);CHECK(mapping[0]==0x78);
     make_submit();q[28]=1;result(c,36,0x1205);q[28]=0;
     q[21]=1;result(c,36,0x1205);q[21]=0;w32(q+24,8);result(c,36,0x1205);w32(q+24,4);
@@ -163,21 +171,37 @@ int main(void) {
     CHECK(lintel_device_close(&c)==66 && c && unrefs==3 && destroys==2);
     short_map=fail_unmap=0;CHECK(!lintel_device_reset(c) && unrefs==4 && destroys==3);
     make_context();result(c,96,0x1100);
+    make_blob(3,0);result(c,56,0x1100);
+    packet(0x208,0);w32(q+24,3);fail_resume=17;
+    result(c,40,0x1200);CHECK(lintel_device_is_blocked(c) && live[17] && !quiet[17]);
+    make_submit();result(c,36,0x1200); /* failed resume quarantines the device */
+    fail_resume=0;CHECK(!lintel_device_reset(c) && unrefs==5 && destroys==4);
+    make_context();result(c,96,0x1100);
     make_submit();fail_fence=1;CHECK(run(c,36)==LINTEL_NPT_DEFERRED);
     CHECK(lintel_device_take_response(c,&t,a) && r32(a)==0x1200);fail_fence=0;
     make_submit();result(c,36,0x1200); /* poisoned until reset, never double-submit */
-    CHECK(!lintel_device_close(&c) && !c && destroys==4 && creates==4);
+    CHECK(!lintel_device_close(&c) && !c && destroys==5 && creates==5);
     /* Borrowing forgets bridge state without destroying the external owner. */
     LintelNeptune n={0};CHECK(!lintel_neptune_open(&n,&bridge));
     live[17]=1;quiet[17]=1;
     CHECK(!lintel_neptune_context_borrow(&n,17));
     CHECK(lintel_neptune_context_borrow(&n,17));
-    CHECK(!lintel_neptune_context_destroy(&n,17) && live[17] && destroys==4);
+    CHECK(!lintel_neptune_context_destroy(&n,17) && live[17] && destroys==5);
     CHECK(!lintel_neptune_context_borrow(&n,17));
-    lintel_neptune_close(&n);CHECK(live[17] && destroys==4);ctx_destroy(17);
+    lintel_neptune_close(&n);CHECK(live[17] && destroys==5);ctx_destroy(17);
     CHECK(!lintel_neptune_open(&n,&bridge));
     CHECK(!lintel_neptune_context_create(&n,17,"test",4));
-    lintel_neptune_close(&n);CHECK(!live[17] && destroys==6);
+    lintel_neptune_close(&n);CHECK(!live[17] && destroys==7);
+    /* On a partial multi-context resume failure, retry reset must quiesce even
+     * the already-resumed context before releasing shared resource storage. */
+    CHECK(!lintel_device_open(&c,&bridge,&blobs,&memory,&host));
+    make_context();result(c,96,0x1100);
+    make_context();w32(q+16,18);result(c,96,0x1100);
+    make_blob(3,0);result(c,56,0x1100);
+    packet(0x208,0);w32(q+24,3);fail_resume=18;
+    result(c,40,0x1200);CHECK(lintel_device_is_blocked(c) && !quiet[17] && !quiet[18]);
+    fail_resume=0;CHECK(!lintel_device_reset(c) && !live[17] && !live[18]);
+    CHECK(!lintel_device_close(&c) && !c);
     free(ram);free(mapping);
     printf("PASS: %u unified device checks (real store/bridge/decoder/window, mock backend)\n",checks);
     return 0;
